@@ -20,6 +20,8 @@ pub const TIMEOUT_EXIT_CODE: i32 = 124;
 pub enum RunError {
     #[error("invalid server name {0:?}: use up to 64 ASCII letters, digits, '-', '_' or '.'")]
     InvalidServerName(String),
+    #[error("invalid input type {0:?}: use `module` or `commonjs`")]
+    InvalidInputType(String),
     #[error("start {bin}: {source}")]
     Spawn {
         bin: PathBuf,
@@ -27,6 +29,29 @@ pub enum RunError {
     },
     #[error("talk to ego-browser: {0}")]
     Io(#[from] std::io::Error),
+}
+
+/// Which stream a chunk came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stream {
+    Stdout,
+    Stderr,
+}
+
+/// Receives output chunks as they are read, without being able to block the
+/// child process. Implementations must be cheap; the run buffer is capped
+/// separately.
+pub trait StreamObserver: Send + Sync {
+    fn chunk(&self, stream: Stream, bytes: &[u8]);
+}
+
+/// Everything one `ego-browser` execution needs beyond its arguments.
+#[derive(Clone)]
+pub struct RunOptions<'a> {
+    pub timeout: Duration,
+    pub cancel: &'a CancellationToken,
+    pub cwd: Option<&'a Path>,
+    pub observer: Option<Arc<dyn StreamObserver>>,
 }
 
 /// Arguments and stdin for one `ego-browser` call.
@@ -42,6 +67,9 @@ pub struct Output {
     pub stdout: String,
     pub stderr: String,
     pub timed_out: bool,
+    pub cancelled: bool,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
 }
 
 fn server_flag(server_name: Option<&str>) -> Result<Option<String>, RunError> {
@@ -95,7 +123,7 @@ pub fn help(args: &HelpArgs) -> Result<Invocation, RunError> {
 /// A synchronous `require` (Node loads ESM through it) works in module,
 /// CommonJS and `--print` modes alike.
 pub fn preamble_loader(preamble: &Path) -> Result<String, serde_json::Error> {
-    let path = serde_json::to_string(&preamble.to_string_lossy())?;
+    let path = serde_json::to_string(&crate::paths::plain_path_string(preamble))?;
     Ok(format!(
         "process.getBuiltinModule(\"node:module\").createRequire(\"/\")({path});"
     ))
@@ -144,19 +172,343 @@ fn split_use_strict(body: &str) -> (&str, &str) {
 /// Whether the script has static `import`/`export` declarations. Node links
 /// those before any statement runs, so the preamble's import hook would come
 /// too late; such scripts are loaded as a module file after the preamble.
+///
+/// This is a small JavaScript lexer, not a line prefix check: comments,
+/// strings, template text and regex literals are skipped, and dynamic
+/// `import()`/`import.meta` are not static declarations.
 pub fn has_static_imports(script: &str) -> bool {
-    script.lines().any(|line| {
-        let line = line.trim_start();
-        let import = line
-            .strip_prefix("import")
-            .is_some_and(|rest| rest.starts_with([' ', '\t', '{', '*', '"', '\'']));
-        import || line.starts_with("export ") || line.starts_with("export{")
-    })
+    let mut lexer = Lexer::new(script);
+    let mut previous = None;
+    while let Some(token) = lexer.next() {
+        match token {
+            Token::Ident("import")
+                if !matches!(previous, Some(Token::Punct('.')))
+                    && is_static_import_next(lexer.peek()) =>
+            {
+                return true;
+            }
+            Token::Ident("export")
+                if !matches!(previous, Some(Token::Punct('.')))
+                    && is_static_export_next(lexer.peek()) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+        previous = Some(token);
+    }
+    false
+}
+
+fn is_static_import_next(next: Option<Token<'_>>) -> bool {
+    matches!(
+        next,
+        Some(Token::Ident(_) | Token::String | Token::Punct('{' | '*'))
+    )
+}
+
+fn is_static_export_next(next: Option<Token<'_>>) -> bool {
+    match next {
+        Some(Token::Ident(word)) => matches!(
+            word,
+            "default"
+                | "const"
+                | "let"
+                | "var"
+                | "function"
+                | "class"
+                | "async"
+                | "type"
+                | "interface"
+                | "enum"
+                | "namespace"
+                | "declare"
+                | "abstract"
+        ),
+        Some(Token::Punct('{' | '*' | '=')) => true,
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Token<'a> {
+    Ident(&'a str),
+    String,
+    Template,
+    Regex,
+    Number,
+    Punct(char),
+}
+
+#[derive(Debug, Clone)]
+struct Lexer<'a> {
+    source: &'a str,
+    bytes: &'a [u8],
+    index: usize,
+    last: Option<Token<'a>>,
+}
+
+impl<'a> Lexer<'a> {
+    fn new(source: &'a str) -> Self {
+        Self {
+            source,
+            bytes: source.as_bytes(),
+            index: 0,
+            last: None,
+        }
+    }
+
+    fn peek(&self) -> Option<Token<'a>> {
+        self.clone().next()
+    }
+
+    fn next(&mut self) -> Option<Token<'a>> {
+        self.skip_whitespace_and_comments();
+        let byte = *self.bytes.get(self.index)?;
+        let token = match byte {
+            b'\'' | b'"' => {
+                self.skip_string(byte);
+                Token::String
+            }
+            b'`' => {
+                self.index += 1;
+                self.skip_template();
+                Token::Template
+            }
+            b'/' if self.regex_allowed() => {
+                self.skip_regex();
+                Token::Regex
+            }
+            b'0'..=b'9' => {
+                self.skip_number();
+                Token::Number
+            }
+            b if is_ident_start(b) => {
+                let start = self.index;
+                self.index += 1;
+                while self
+                    .bytes
+                    .get(self.index)
+                    .is_some_and(|byte| is_ident_continue(*byte))
+                {
+                    self.index += 1;
+                }
+                Token::Ident(&self.source[start..self.index])
+            }
+            _ => {
+                let ch = self.source[self.index..].chars().next()?;
+                self.index += ch.len_utf8();
+                Token::Punct(ch)
+            }
+        };
+        self.last = Some(token);
+        Some(token)
+    }
+
+    fn skip_whitespace_and_comments(&mut self) {
+        loop {
+            while self
+                .bytes
+                .get(self.index)
+                .is_some_and(|byte| byte.is_ascii_whitespace())
+            {
+                self.index += 1;
+            }
+            match (self.bytes.get(self.index), self.bytes.get(self.index + 1)) {
+                (Some(b'/'), Some(b'/')) => {
+                    self.index += 2;
+                    while self
+                        .bytes
+                        .get(self.index)
+                        .is_some_and(|byte| *byte != b'\n')
+                    {
+                        self.index += 1;
+                    }
+                }
+                (Some(b'/'), Some(b'*')) => {
+                    self.index += 2;
+                    while self.index + 1 < self.bytes.len() {
+                        if self.bytes[self.index] == b'*' && self.bytes[self.index + 1] == b'/' {
+                            self.index += 2;
+                            break;
+                        }
+                        self.index += 1;
+                    }
+                }
+                _ => return,
+            }
+        }
+    }
+
+    fn skip_string(&mut self, quote: u8) {
+        self.index += 1;
+        while let Some(byte) = self.bytes.get(self.index).copied() {
+            self.index += 1;
+            match byte {
+                b'\\' => self.index += 1,
+                b'\n' | b'\r' => return,
+                byte if byte == quote => return,
+                _ => {}
+            }
+        }
+    }
+
+    fn skip_template(&mut self) {
+        while let Some(byte) = self.bytes.get(self.index).copied() {
+            match byte {
+                b'\\' => self.index += 2,
+                b'`' => {
+                    self.index += 1;
+                    return;
+                }
+                b'$' if self.bytes.get(self.index + 1) == Some(&b'{') => {
+                    self.index += 2;
+                    self.skip_expression();
+                }
+                _ => self.index += 1,
+            }
+        }
+    }
+
+    fn skip_expression(&mut self) {
+        let mut depth = 1usize;
+        while let Some(byte) = self.bytes.get(self.index).copied() {
+            match byte {
+                b'\'' | b'"' => self.skip_string(byte),
+                b'`' => {
+                    self.index += 1;
+                    self.skip_template();
+                }
+                b'/' if self.bytes.get(self.index + 1) == Some(&b'/') => {
+                    self.index += 2;
+                    while self
+                        .bytes
+                        .get(self.index)
+                        .is_some_and(|byte| *byte != b'\n')
+                    {
+                        self.index += 1;
+                    }
+                }
+                b'/' if self.bytes.get(self.index + 1) == Some(&b'*') => {
+                    self.index += 2;
+                    while self.index + 1 < self.bytes.len() {
+                        if self.bytes[self.index] == b'*' && self.bytes[self.index + 1] == b'/' {
+                            self.index += 2;
+                            break;
+                        }
+                        self.index += 1;
+                    }
+                }
+                b'{' => {
+                    depth += 1;
+                    self.index += 1;
+                }
+                b'}' => {
+                    depth -= 1;
+                    self.index += 1;
+                    if depth == 0 {
+                        return;
+                    }
+                }
+                _ => self.index += 1,
+            }
+        }
+    }
+
+    fn skip_regex(&mut self) {
+        self.index += 1;
+        let mut in_class = false;
+        while let Some(byte) = self.bytes.get(self.index).copied() {
+            self.index += 1;
+            match byte {
+                b'\\' => self.index += 1,
+                b'[' => in_class = true,
+                b']' => in_class = false,
+                b'/' if !in_class => {
+                    while self
+                        .bytes
+                        .get(self.index)
+                        .is_some_and(|byte| byte.is_ascii_alphabetic())
+                    {
+                        self.index += 1;
+                    }
+                    return;
+                }
+                b'\n' | b'\r' => return,
+                _ => {}
+            }
+        }
+    }
+
+    fn skip_number(&mut self) {
+        while self
+            .bytes
+            .get(self.index)
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.'))
+        {
+            self.index += 1;
+        }
+    }
+
+    fn regex_allowed(&self) -> bool {
+        match self.last {
+            None => true,
+            Some(Token::Punct(ch)) => matches!(
+                ch,
+                '(' | '['
+                    | '{'
+                    | ','
+                    | ';'
+                    | ':'
+                    | '='
+                    | '!'
+                    | '&'
+                    | '|'
+                    | '?'
+                    | '+'
+                    | '-'
+                    | '*'
+                    | '%'
+                    | '^'
+                    | '~'
+                    | '<'
+                    | '>'
+            ),
+            Some(Token::Ident(word)) => matches!(
+                word,
+                "return"
+                    | "typeof"
+                    | "instanceof"
+                    | "in"
+                    | "of"
+                    | "new"
+                    | "delete"
+                    | "void"
+                    | "throw"
+                    | "case"
+                    | "do"
+                    | "else"
+                    | "yield"
+                    | "await"
+            ),
+            _ => false,
+        }
+    }
+}
+
+fn is_ident_start(byte: u8) -> bool {
+    byte.is_ascii_alphabetic() || matches!(byte, b'_' | b'$')
+}
+
+fn is_ident_continue(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$')
 }
 
 /// `file://` URL for an absolute path.
 pub fn file_url(path: &Path) -> String {
-    let path = path.to_string_lossy().replace('\\', "/");
+    let text = crate::paths::plain_path_string(path);
+    let path = text.replace('\\', "/");
+    let path = path.as_str();
     let mut url = if path.starts_with("//") {
         String::from("file:")
     } else if path.starts_with('/') {
@@ -172,6 +524,40 @@ pub fn file_url(path: &Path) -> String {
         }
     }
     url
+}
+
+fn input_type_flag(value: Option<&str>) -> Result<Option<String>, RunError> {
+    match value {
+        None => Ok(None),
+        Some(value @ ("module" | "commonjs")) => Ok(Some(format!("--input-type={value}"))),
+        Some(other) => Err(RunError::InvalidInputType(other.to_owned())),
+    }
+}
+
+/// Build the `ego-browser nodejs` call for workspace mode.
+///
+/// The script goes to stdin unchanged: no preamble, no loader and no module
+/// file. Scripts with static imports are run as a module by asking
+/// ego-browser for `--input-type=module`, which avoids injecting anything.
+pub fn workspace_nodejs(args: &NodejsArgs) -> Result<Invocation, RunError> {
+    let mut argv = with_server(args.server_name.as_deref(), &["nodejs"])?;
+    if args.print {
+        argv.push("--print".to_owned());
+    }
+    if args.strip_types {
+        argv.push("--strip-types".to_owned());
+    }
+    let input_type =
+        args.input_type.as_deref().map(str::to_owned).or_else(|| {
+            (!args.print && has_static_imports(&args.script)).then(|| "module".to_owned())
+        });
+    if let Some(flag) = input_type_flag(input_type.as_deref())? {
+        argv.push(flag);
+    }
+    Ok(Invocation {
+        args: argv,
+        stdin: Some(args.script.clone()),
+    })
 }
 
 /// Build the `ego-browser nodejs` call. The script goes through stdin, which
@@ -192,8 +578,8 @@ pub fn nodejs(
     if args.strip_types {
         argv.push("--strip-types".to_owned());
     }
-    if let Some(input_type) = args.input_type.as_deref() {
-        argv.push(format!("--input-type={input_type}"));
+    if let Some(flag) = input_type_flag(args.input_type.as_deref())? {
+        argv.push(flag);
     }
     let stdin = match module_file {
         Some(file) => {
@@ -244,6 +630,25 @@ impl EgoBrowser {
         timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<Output, RunError> {
+        self.run_with(
+            invocation,
+            RunOptions {
+                timeout,
+                cancel,
+                cwd: None,
+                observer: None,
+            },
+        )
+        .await
+    }
+
+    /// Like [`EgoBrowser::run`], with an optional working directory and an
+    /// observer for output chunks.
+    pub async fn run_with(
+        &self,
+        invocation: &Invocation,
+        options: RunOptions<'_>,
+    ) -> Result<Output, RunError> {
         let mut command = Command::new(&self.bin);
         command
             .args(&invocation.args)
@@ -255,14 +660,21 @@ impl EgoBrowser {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if let Some(cwd) = options.cwd {
+            command.current_dir(cwd);
+        }
         #[cfg(unix)]
         command.process_group(0);
+        #[cfg(windows)]
+        let job = crate::win_job::WinJob::create();
         let mut child = command.spawn().map_err(|source| RunError::Spawn {
             bin: self.bin.clone(),
             source,
         })?;
         // The group id outlives the leader, so keep it for after `wait`.
         let group = child.id();
+        #[cfg(windows)]
+        let job_assigned = group.is_some_and(|pid| job.as_ref().is_some_and(|job| job.assign(pid)));
 
         let stdin_task = match (child.stdin.take(), invocation.stdin.clone()) {
             (Some(mut pipe), Some(text)) => Some(tokio::spawn(async move {
@@ -275,18 +687,50 @@ impl EgoBrowser {
         let stderr = Arc::new(Mutex::new(Capped::new(self.max_stream_bytes)));
         let mut readers = Vec::new();
         if let Some(pipe) = child.stdout.take() {
-            readers.push(tokio::spawn(pump(pipe, Arc::clone(&stdout))));
+            readers.push(tokio::spawn(pump(
+                pipe,
+                Arc::clone(&stdout),
+                options.observer.clone(),
+                Stream::Stdout,
+            )));
         }
         if let Some(pipe) = child.stderr.take() {
-            readers.push(tokio::spawn(pump(pipe, Arc::clone(&stderr))));
+            readers.push(tokio::spawn(pump(
+                pipe,
+                Arc::clone(&stderr),
+                options.observer.clone(),
+                Stream::Stderr,
+            )));
         }
 
         let ended = tokio::select! {
             status = child.wait() => Ended::Exited(status?),
-            () = tokio::time::sleep(timeout) => Ended::TimedOut,
-            () = cancel.cancelled() => Ended::Cancelled,
+            () = tokio::time::sleep(options.timeout) => Ended::TimedOut,
+            () = options.cancel.cancelled() => Ended::Cancelled,
         };
+        #[cfg(unix)]
         kill_group(group);
+        #[cfg(windows)]
+        {
+            // The job owns descendants that left the leader's process tree.
+            // Terminating it also covers a normal leader exit; taskkill is a
+            // fallback only when the process could not be assigned.
+            if let (Some(job), true) = (&job, job_assigned) {
+                job.terminate();
+                // TerminateJobObject is asynchronous. Wait briefly so a
+                // detached child releases its cwd and the workspace can be
+                // removed immediately after the run.
+                for _ in 0..40 {
+                    if job.active_processes().is_none_or(|active| active == 0) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+            if !job_assigned {
+                kill_group(group);
+            }
+        }
         if !matches!(ended, Ended::Exited(_)) {
             // Also reaps the child.
             let _ = child.kill().await;
@@ -306,8 +750,8 @@ impl EgoBrowser {
             reader.abort();
         }
 
-        let stdout = take_text(&stdout);
-        let mut stderr = take_text(&stderr);
+        let (stdout, stdout_truncated) = take_text(&stdout);
+        let (mut stderr, stderr_truncated) = take_text(&stderr);
         let mut note = |line: String| {
             if !stderr.is_empty() && !stderr.ends_with('\n') {
                 stderr.push('\n');
@@ -322,7 +766,7 @@ impl EgoBrowser {
             Ended::TimedOut => {
                 note(format!(
                     "ego-bridge: run stopped after its {} time limit\n",
-                    humantime::format_duration(timeout)
+                    humantime::format_duration(options.timeout)
                 ));
                 TIMEOUT_EXIT_CODE
             }
@@ -336,6 +780,9 @@ impl EgoBrowser {
             stdout,
             stderr,
             timed_out: matches!(ended, Ended::TimedOut),
+            cancelled: matches!(ended, Ended::Cancelled),
+            stdout_truncated,
+            stderr_truncated,
         })
     }
 }
@@ -413,16 +860,23 @@ impl Capped {
         }
         text
     }
+
+    fn dropped(&self) -> usize {
+        self.dropped
+    }
 }
 
-fn take_text(buffer: &Mutex<Capped>) -> String {
-    buffer.lock().unwrap_or_else(PoisonError::into_inner).text()
+fn take_text(buffer: &Mutex<Capped>) -> (String, bool) {
+    let buffer = buffer.lock().unwrap_or_else(PoisonError::into_inner);
+    (buffer.text(), buffer.dropped() > 0)
 }
 
-/// Copy a stream into `buffer` until it ends.
+/// Copy a stream into `buffer` until it ends, optionally notifying an observer.
 async fn pump(
     mut reader: impl AsyncRead + Unpin,
     buffer: Arc<Mutex<Capped>>,
+    observer: Option<Arc<dyn StreamObserver>>,
+    stream: Stream,
 ) -> std::io::Result<()> {
     let mut chunk = [0_u8; 64 * 1024];
     loop {
@@ -434,6 +888,9 @@ async fn pump(
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(&chunk[..read]);
+        if let Some(observer) = &observer {
+            observer.chunk(stream, &chunk[..read]);
+        }
     }
 }
 
@@ -511,6 +968,52 @@ mod tests {
             file_url(Path::new(r"\\server\share\script.mjs")),
             "file://server/share/script.mjs"
         );
+        assert_eq!(
+            file_url(Path::new(r"\\?\C:\runs\script.mjs")),
+            "file:///C:/runs/script.mjs"
+        );
+        assert_eq!(
+            file_url(Path::new(r"\\?\UNC\server\share\script.mjs")),
+            "file://server/share/script.mjs"
+        );
+    }
+
+    #[test]
+    fn workspace_nodejs_passes_the_script_unchanged() -> Result<(), RunError> {
+        let args = NodejsArgs {
+            script: "import fs from \"node:fs\";\nconsole.log(1)".to_owned(),
+            ..NodejsArgs::default()
+        };
+        let invocation = workspace_nodejs(&args)?;
+        assert_eq!(invocation.args, vec!["nodejs", "--input-type=module"]);
+        assert_eq!(invocation.stdin.as_deref(), Some(args.script.as_str()));
+        assert!(
+            !invocation
+                .stdin
+                .as_deref()
+                .unwrap_or_default()
+                .contains("preamble")
+        );
+
+        let commonjs = NodejsArgs {
+            script: "console.log(1)".to_owned(),
+            ..NodejsArgs::default()
+        };
+        assert_eq!(workspace_nodejs(&commonjs)?.args, vec!["nodejs"]);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_unknown_input_types() {
+        let args = NodejsArgs {
+            script: "1".to_owned(),
+            input_type: Some("module --inspect".to_owned()),
+            ..NodejsArgs::default()
+        };
+        assert!(matches!(
+            workspace_nodejs(&args),
+            Err(RunError::InvalidInputType(_))
+        ));
     }
 
     #[test]
@@ -544,10 +1047,33 @@ mod tests {
         assert!(has_static_imports("const a = 1;\n  import { x } from 'y';"));
         assert!(has_static_imports("import * as p from \"node:path\""));
         assert!(has_static_imports("import \"side-effect\";"));
+        assert!(has_static_imports("import type { X } from \"y\";"));
         assert!(has_static_imports("export const a = 1;"));
+        assert!(has_static_imports("export default function () {}"));
+        assert!(has_static_imports("export { a as b };"));
+        assert!(has_static_imports("export * from \"x\";"));
         assert!(!has_static_imports("const fs = await import(\"node:fs\");"));
         assert!(!has_static_imports("console.log(import.meta.url)"));
         assert!(!has_static_imports("const important = 1;"));
+    }
+
+    #[test]
+    fn ignores_import_words_in_comments_strings_and_templates() {
+        assert!(!has_static_imports("// import fs from \"node:fs\";"));
+        assert!(!has_static_imports("/* export const a = 1; */"));
+        assert!(!has_static_imports(
+            "const a = \"import fs from 'node:fs'\";"
+        ));
+        assert!(!has_static_imports("const a = 'export { x }';"));
+        assert!(!has_static_imports(
+            "const a = `import fs from \"node:fs\"`;"
+        ));
+        assert!(!has_static_imports(
+            "const a = `prefix ${import(\"node:fs\")} export default`;"
+        ));
+        assert!(!has_static_imports("const a = /import\\s+fs/;"));
+        assert!(!has_static_imports("const a = obj.import; obj.export;"));
+        assert!(!has_static_imports("const a = { import: 1, export: 2 };"));
     }
 
     #[test]

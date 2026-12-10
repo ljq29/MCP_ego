@@ -1,10 +1,14 @@
-//! Per-client bearer tokens. Only SHA-256 digests are stored, so the token
-//! file cannot be replayed if it leaks. The file is re-read on every request,
-//! which makes `token revoke` take effect without a restart.
+//! Per-client bearer tokens and their scopes. Only SHA-256 digests are stored,
+//! so the token file cannot be replayed if it leaks. The file is re-read on
+//! every request, which makes `token revoke` take effect without a restart.
+//!
+//! Tokens written by older versions have no `scope` field; they load as
+//! `execute`, which preserves their previous (full run) behaviour.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -15,11 +19,65 @@ use crate::config::write_private;
 
 const TOKEN_PREFIX: &str = "egb_";
 
+/// What a token may do. Ordered from least to most privileged.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    /// Read status, output and artifacts; no execution or mutation.
+    ReadOnly,
+    /// Read, create runs, upload and delete artifacts.
+    #[default]
+    Execute,
+    /// Everything, including persisted settings changes.
+    Admin,
+}
+
+impl Scope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "readonly",
+            Self::Execute => "execute",
+            Self::Admin => "admin",
+        }
+    }
+}
+
+impl std::fmt::Display for Scope {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Scope {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_ascii_lowercase().as_str() {
+            "readonly" | "read-only" | "read_only" => Ok(Self::ReadOnly),
+            "execute" => Ok(Self::Execute),
+            "admin" => Ok(Self::Admin),
+            other => Err(format!(
+                "unknown scope {other:?}; use readonly, execute or admin"
+            )),
+        }
+    }
+}
+
+/// The authenticated caller, placed in request extensions by the auth layer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Principal {
+    pub name: String,
+    pub scope: Scope,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientEntry {
     pub name: String,
     pub token_sha256: String,
     pub created_at: String,
+    /// Missing in files written before scopes existed; defaults to `execute`.
+    #[serde(default)]
+    pub scope: Scope,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -95,9 +153,9 @@ impl TokenStore {
         })
     }
 
-    /// Create a client and return its token. The token is not stored and
-    /// cannot be shown again.
-    pub fn add(&self, name: &str) -> Result<String, TokenError> {
+    /// Create a client with `scope` and return its token. The token is not
+    /// stored and cannot be shown again.
+    pub fn add(&self, name: &str, scope: Scope) -> Result<String, TokenError> {
         if !valid_name(name) {
             return Err(TokenError::InvalidName(name.to_owned()));
         }
@@ -113,6 +171,7 @@ impl TokenStore {
             name: name.to_owned(),
             token_sha256: hash_token(&token),
             created_at: humantime::format_rfc3339_seconds(std::time::SystemTime::now()).to_string(),
+            scope,
         });
         self.save(&file)?;
         Ok(token)
@@ -134,15 +193,18 @@ impl TokenStore {
         Ok(self.load()?.clients)
     }
 
-    /// The client name that owns `token`, if any.
-    pub fn authenticate(&self, token: &str) -> Result<Option<String>, TokenError> {
+    /// The principal that owns `token`, if any.
+    pub fn authenticate(&self, token: &str) -> Result<Option<Principal>, TokenError> {
         let digest = hash_token(token);
         Ok(self
             .load()?
             .clients
             .into_iter()
             .find(|client| client.token_sha256 == digest)
-            .map(|client| client.name))
+            .map(|client| Principal {
+                name: client.name,
+                scope: client.scope,
+            }))
     }
 }
 
@@ -155,9 +217,15 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let store = TokenStore::new(temp.path().join("tokens.json"));
 
-        let token = store.add("pod-a")?;
+        let token = store.add("pod-a", Scope::Execute)?;
         assert!(token.starts_with(TOKEN_PREFIX));
-        assert_eq!(store.authenticate(&token)?.as_deref(), Some("pod-a"));
+        assert_eq!(
+            store.authenticate(&token)?,
+            Some(Principal {
+                name: "pod-a".to_owned(),
+                scope: Scope::Execute
+            })
+        );
         assert_eq!(store.authenticate("egb_wrong")?, None);
 
         let saved = fs::read_to_string(store.path())?;
@@ -176,13 +244,52 @@ mod tests {
     fn rejects_duplicate_and_invalid_names() -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
         let store = TokenStore::new(temp.path().join("tokens.json"));
-        store.add("pod-a")?;
-        assert!(matches!(store.add("pod-a"), Err(TokenError::Exists(_))));
+        store.add("pod-a", Scope::Execute)?;
         assert!(matches!(
-            store.add("bad name"),
+            store.add("pod-a", Scope::Execute),
+            Err(TokenError::Exists(_))
+        ));
+        assert!(matches!(
+            store.add("bad name", Scope::Execute),
             Err(TokenError::InvalidName(_))
         ));
-        assert!(matches!(store.add(""), Err(TokenError::InvalidName(_))));
+        assert!(matches!(
+            store.add("", Scope::Execute),
+            Err(TokenError::InvalidName(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn honours_scopes_and_migrates_legacy_entries() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let store = TokenStore::new(temp.path().join("tokens.json"));
+        let ro = store.add("ro", Scope::ReadOnly)?;
+        let admin = store.add("admin", Scope::Admin)?;
+        assert_eq!(
+            store.authenticate(&ro)?.map(|principal| principal.scope),
+            Some(Scope::ReadOnly)
+        );
+        assert_eq!(
+            store.authenticate(&admin)?.map(|principal| principal.scope),
+            Some(Scope::Admin)
+        );
+
+        // A token file from the previous release has no `scope` field.
+        let legacy = serde_json::json!({
+            "clients": [{
+                "name": "old",
+                "token_sha256": hash_token("egb_old"),
+                "created_at": "2024-01-01T00:00:00Z"
+            }]
+        });
+        fs::write(store.path(), serde_json::to_vec(&legacy)?)?;
+        assert_eq!(
+            store
+                .authenticate("egb_old")?
+                .map(|principal| principal.scope),
+            Some(Scope::Execute)
+        );
         Ok(())
     }
 
@@ -190,8 +297,19 @@ mod tests {
     fn tokens_are_unique() -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
         let store = TokenStore::new(temp.path().join("tokens.json"));
-        assert_ne!(store.add("a")?, store.add("b")?);
+        assert_ne!(
+            store.add("a", Scope::Execute)?,
+            store.add("b", Scope::Execute)?
+        );
         Ok(())
+    }
+
+    #[test]
+    fn scopes_parse_from_the_cli() {
+        assert_eq!("admin".parse::<Scope>(), Ok(Scope::Admin));
+        assert_eq!("readonly".parse::<Scope>(), Ok(Scope::ReadOnly));
+        assert_eq!("read-only".parse::<Scope>(), Ok(Scope::ReadOnly));
+        assert!("root".parse::<Scope>().is_err());
     }
 
     #[cfg(unix)]
@@ -200,7 +318,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir()?;
         let store = TokenStore::new(temp.path().join("tokens.json"));
-        store.add("a")?;
+        store.add("a", Scope::Execute)?;
         let mode = fs::metadata(store.path())?.permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         Ok(())

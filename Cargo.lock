@@ -444,6 +444,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "clap",
+ "futures-util",
  "http",
  "humantime",
  "rand 0.9.5",
@@ -461,6 +462,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "walkdir",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

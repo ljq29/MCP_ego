@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 use ego_bridge::config::{self, ClientConfig};
 use ego_bridge::protocol::{ServerArgs, TOOL_VERSION};
 use ego_bridge::server::{self, ServeOptions};
-use ego_bridge::tokens::TokenStore;
+use ego_bridge::tokens::{Scope, TokenStore};
 use ego_bridge::{client, service};
 
 const MIB: usize = 1024 * 1024;
@@ -16,11 +16,11 @@ const MIB: usize = 1024 * 1024;
 #[command(
     name = "ego-bridge",
     version,
-    about = "Share this machine's ego lite browser with agents on other machines over MCP.",
-    long_about = "Share this machine's ego lite browser with agents on other machines over MCP.\n\n\
-        On the host: `ego-bridge token add <name>`, then `ego-bridge serve` (or `service install`).\n\
+    about = "Share this machine's ego lite browser with agents over MCP and a versioned REST API.",
+    long_about = "Share this machine's ego lite browser with agents on other machines over MCP and a versioned REST API.\n\n\
+        On the host: `ego-bridge token add <name> [--scope readonly|execute|admin]`, then `ego-bridge serve` (or `service install`).\n\
         On a client: `ego-bridge connect --url <url>/mcp --token <token>`, then link this binary as\n\
-        `ego-browser` and use it exactly like the real one."
+        `ego-browser` and use it exactly like the real one. HTTP clients can use `/v1` and `/docs`."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -29,7 +29,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Serve the MCP endpoint at /mcp (host side).
+    /// Serve MCP at /mcp and REST at /v1 (host side).
     Serve(ServeArgs),
     /// Manage client tokens (host side).
     #[command(subcommand)]
@@ -55,7 +55,7 @@ enum Commands {
 
 #[derive(Debug, Clone, clap::Args)]
 struct ServeArgs {
-    /// Address to listen on. Defaults to settings.json, or 0.0.0.0:8787.
+    /// Address to listen on. Defaults to settings.json, or 127.0.0.1:8787.
     /// Keep it on loopback and expose it with a tunnel when remote access is
     /// not already protected by a trusted private network.
     #[arg(long, env = "EGO_BRIDGE_LISTEN")]
@@ -74,37 +74,77 @@ struct ServeArgs {
     /// Opt-in because query strings are commonly written to logs and history.
     #[arg(long, env = "EGO_BRIDGE_ALLOW_QUERY_TOKEN", default_value_t = false)]
     allow_query_token: bool,
+    /// Exact CORS origin to allow, such as `https://app.example.com`.
+    /// Repeatable. CORS is disabled when empty.
+    #[arg(
+        long = "cors-origin",
+        env = "EGO_BRIDGE_CORS_ORIGINS",
+        value_delimiter = ','
+    )]
+    cors_origins: Vec<String>,
     /// Scripts that may run at the same time.
     #[arg(long, default_value_t = 4)]
     max_concurrent_runs: usize,
+    /// Runs that may wait for a slot (plus the running ones).
+    #[arg(long, default_value_t = 64)]
+    max_queued_runs: usize,
     /// Time limit for a run that does not ask for one.
     #[arg(long, default_value = "10m", value_parser = humantime::parse_duration)]
     default_timeout: Duration,
     /// Upper bound for any run's time limit.
     #[arg(long, default_value = "60m", value_parser = humantime::parse_duration)]
     max_timeout: Duration,
-    /// Largest accepted request in MiB (scripts plus base64 input files).
+    /// Largest accepted request in MiB (scripts plus JSON metadata).
     #[arg(long, default_value_t = 160)]
     max_request_mib: usize,
     /// Largest total of output files returned per run, in MiB.
     #[arg(long, default_value_t = 64)]
     max_output_mib: usize,
+    /// Largest single artifact, uploaded or produced, in MiB.
+    #[arg(long, default_value_t = 64)]
+    max_artifact_mib: usize,
+    /// Total artifact-store capacity in MiB.
+    #[arg(long, default_value_t = 1024)]
+    max_artifact_store_mib: usize,
+    /// How long unpinned artifacts are retained.
+    #[arg(long, default_value = "7d", value_parser = humantime::parse_duration)]
+    artifact_ttl: Duration,
     /// Largest stdout or stderr kept per run, in MiB.
     #[arg(long, default_value_t = 16)]
     max_stream_mib: usize,
+    /// Per-run SSE replay buffer in KiB.
+    #[arg(long, default_value_t = 4096)]
+    event_buffer_kib: usize,
+    /// Write script bodies to the audit log. Off by default; only a SHA-256
+    /// digest and the script size are recorded otherwise.
+    #[arg(long, default_value_t = false)]
+    audit_script_body: bool,
+    /// Size at which the audit log rotates (three rotated files are kept).
+    #[arg(long, default_value_t = 16)]
+    max_audit_mib: usize,
 }
 
 #[derive(Debug, Subcommand)]
 enum TokenCommand {
     /// Create a token for a client. It is printed once and never stored.
-    Add { name: String },
+    Add {
+        name: String,
+        /// readonly, execute (default) or admin.
+        #[arg(long, value_parser = parse_scope, default_value = "execute")]
+        scope: Scope,
+    },
     /// List clients.
     List,
     /// Revoke a client's token. Takes effect on its next request.
     Revoke { name: String },
 }
 
+fn parse_scope(value: &str) -> Result<Scope, String> {
+    value.parse()
+}
+
 #[derive(Debug, Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum ServiceCommand {
     /// Write and start the LaunchAgent with these `serve` options.
     Install(ServeArgs),
@@ -153,26 +193,45 @@ fn find_ego_browser() -> anyhow::Result<PathBuf> {
         })
 }
 
+fn mib(value: usize) -> u64 {
+    u64::try_from(value.saturating_mul(MIB)).unwrap_or(u64::MAX)
+}
+
 fn serve_options(args: &ServeArgs, home: PathBuf) -> anyhow::Result<ServeOptions> {
     let ego_browser = match &args.ego_browser {
         Some(path) => path.clone(),
         None => find_ego_browser()?,
     };
     let settings = config::load_settings(&home)?;
-    Ok(ServeOptions {
+    let options = ServeOptions {
         listen: args.listen.unwrap_or(settings.listen),
         home,
         ego_browser,
         allowed_hosts: args.allowed_hosts.clone(),
         allow_query_token: args.allow_query_token,
-        max_concurrent_runs: args.max_concurrent_runs,
+        cors_origins: args
+            .cors_origins
+            .iter()
+            .map(|origin| origin.trim().to_owned())
+            .filter(|origin| !origin.is_empty())
+            .collect(),
+        max_concurrent_runs: args.max_concurrent_runs.max(1),
+        max_queued_runs: args.max_queued_runs.max(1),
         default_timeout: args.default_timeout,
         max_timeout: args.max_timeout,
         max_request_bytes: args.max_request_mib.saturating_mul(MIB),
-        max_output_file_bytes: u64::try_from(args.max_output_mib.saturating_mul(MIB))
-            .unwrap_or(u64::MAX),
+        max_script_bytes: ego_bridge::options::MAX_SCRIPT_BYTES,
+        max_output_file_bytes: mib(args.max_output_mib),
         max_stream_bytes: args.max_stream_mib.saturating_mul(MIB),
-    })
+        max_artifact_bytes: mib(args.max_artifact_mib),
+        max_artifact_store_bytes: mib(args.max_artifact_store_mib).max(mib(args.max_artifact_mib)),
+        artifact_ttl: args.artifact_ttl,
+        event_buffer_bytes: args.event_buffer_kib.saturating_mul(1024).max(1024),
+        audit_script_body: args.audit_script_body,
+        max_audit_bytes: mib(args.max_audit_mib),
+    };
+    options.validate().map_err(|err| anyhow::anyhow!(err))?;
+    Ok(options)
 }
 
 /// Serve flags for the LaunchAgent, with ego-browser resolved now because
@@ -185,6 +244,8 @@ fn service_args(args: &ServeArgs, ego_browser: &Path, listen: SocketAddr) -> Vec
         ego_browser.to_string_lossy().into_owned(),
         "--max-concurrent-runs".to_owned(),
         args.max_concurrent_runs.to_string(),
+        "--max-queued-runs".to_owned(),
+        args.max_queued_runs.to_string(),
         "--default-timeout".to_owned(),
         humantime::format_duration(args.default_timeout).to_string(),
         "--max-timeout".to_owned(),
@@ -193,15 +254,32 @@ fn service_args(args: &ServeArgs, ego_browser: &Path, listen: SocketAddr) -> Vec
         args.max_request_mib.to_string(),
         "--max-output-mib".to_owned(),
         args.max_output_mib.to_string(),
+        "--max-artifact-mib".to_owned(),
+        args.max_artifact_mib.to_string(),
+        "--max-artifact-store-mib".to_owned(),
+        args.max_artifact_store_mib.to_string(),
+        "--artifact-ttl".to_owned(),
+        humantime::format_duration(args.artifact_ttl).to_string(),
         "--max-stream-mib".to_owned(),
         args.max_stream_mib.to_string(),
+        "--event-buffer-kib".to_owned(),
+        args.event_buffer_kib.to_string(),
+        "--max-audit-mib".to_owned(),
+        args.max_audit_mib.to_string(),
     ];
     for host in &args.allowed_hosts {
         out.push("--allowed-host".to_owned());
         out.push(host.clone());
     }
+    for origin in &args.cors_origins {
+        out.push("--cors-origin".to_owned());
+        out.push(origin.clone());
+    }
     if args.allow_query_token {
         out.push("--allow-query-token".to_owned());
+    }
+    if args.audit_script_body {
+        out.push("--audit-script-body".to_owned());
     }
     out
 }
@@ -231,14 +309,19 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
         Commands::Token(command) => {
             let store = TokenStore::new(config::tokens_path(&home));
             match command {
-                TokenCommand::Add { name } => {
-                    let token = store.add(&name)?;
+                TokenCommand::Add { name, scope } => {
+                    let token = store.add(&name, scope)?;
                     println!("{token}");
-                    eprintln!("Token for {name:?} created. It will not be shown again.");
+                    eprintln!(
+                        "Token for {name:?} with {scope} scope created. It will not be shown again."
+                    );
                 }
                 TokenCommand::List => {
                     for client in store.list()? {
-                        println!("{}\tcreated {}", client.name, client.created_at);
+                        println!(
+                            "{}\t{}\tcreated {}",
+                            client.name, client.scope, client.created_at
+                        );
                     }
                 }
                 TokenCommand::Revoke { name } => {

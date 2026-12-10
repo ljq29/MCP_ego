@@ -18,8 +18,8 @@ use rmcp::transport::streamable_http_client::{
 
 use crate::config::ClientConfig;
 use crate::protocol::{
-    FilePayload, HelpArgs, NodejsArgs, RunResult, ServerArgs, TOOL_HELP, TOOL_NODEJS, TOOL_SKILL,
-    TOOL_VERSION,
+    FilePayload, HelpArgs, NodejsArgs, RunMode, RunResult, ServerArgs, TOOL_HELP, TOOL_NODEJS,
+    TOOL_SKILL, TOOL_VERSION,
 };
 use crate::scan::absolute_path_literals;
 
@@ -367,8 +367,12 @@ pub async fn run(args: &[String], config: &ClientConfig) -> anyhow::Result<i32> 
                 print,
                 strip_types,
                 input_type,
+                // The drop-in client keeps the preamble-backed absolute-path
+                // semantics; workspace mode is for REST and direct MCP callers.
+                mode: RunMode::Mirror,
                 files: attachments.files,
                 dirs: attachments.dirs,
+                outputs: Vec::new(),
                 timeout_ms: None,
             };
             call(config, TOOL_NODEJS, to_arguments(&args)?).await?

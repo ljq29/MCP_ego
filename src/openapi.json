@@ -1,0 +1,1885 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "ego-bridge API",
+    "version": "1.0.0",
+    "summary": "Run ego-browser scripts on a host through an authenticated, versioned API.",
+    "description": "ego-bridge exposes one host's `ego-browser` through MCP (`/mcp`) and this REST API (`/v1`). Both share one execution core, one concurrency limit and one timeout policy.\n\n`workspace` is the default and recommended mode: every run gets a fresh working directory, inputs are uploaded to relative paths, and only the relative paths declared in `outputs` are returned. No JavaScript preamble is injected and no SDK is patched. `mirror` is the explicit compatibility mode used by the bundled `ego-browser` client; it maps absolute POSIX caller paths into a per-run mirror folder.\n\nAll authenticated endpoints accept `Authorization: Bearer <token>`. Tokens carry a scope: `readonly` may inspect runs and artifacts, `execute` may also create/cancel runs and manage artifacts, and `admin` may additionally change persisted settings. Every error uses the same envelope with a `request_id` that is also returned in `X-Request-Id`.\n\nWorkspace runs execute with the host user's permissions. Path validation prevents the API from naming arbitrary host paths, but it is not an OS sandbox for the script itself.",
+    "contact": {
+      "name": "ego-bridge",
+      "url": "https://github.com/nguyenvanduocit/ego-bridge"
+    },
+    "license": {
+      "name": "MIT",
+      "identifier": "MIT"
+    }
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "The bridge this document was served from."
+    }
+  ],
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ],
+  "tags": [
+    {
+      "name": "meta",
+      "description": "Capabilities and ego-browser metadata commands."
+    },
+    {
+      "name": "runs",
+      "description": "Asynchronous script runs, status and event streams."
+    },
+    {
+      "name": "artifacts",
+      "description": "Opaque input/output artifacts. IDs are safe path components; no caller path reaches the filesystem."
+    },
+    {
+      "name": "setup",
+      "description": "Human-facing setup and settings pages."
+    },
+    {
+      "name": "mcp",
+      "description": "Streamable HTTP MCP transport."
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "A token created with `ego-bridge token add <name> --scope <readonly|execute|admin>`. New tokens default to `execute`. Revocation takes effect on the next request. Query-string tokens are disabled unless the operator starts the server with `--allow-query-token`; they never change the token's scope."
+      }
+    },
+    "headers": {
+      "XRequestId": {
+        "description": "Request correlation ID, also present in every JSON error body. A caller-supplied `X-Request-Id` is reused when it is 1-64 safe characters.",
+        "schema": {
+          "type": "string",
+          "examples": [
+            "rid_3f9a2c1b7d4e"
+          ]
+        }
+      },
+      "Location": {
+        "description": "URL of the created run or artifact.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "RetryAfter": {
+        "description": "Seconds to wait before retrying.",
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "ETag": {
+        "description": "Quoted SHA-256 of the artifact bytes.",
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
+    "parameters": {
+      "Limit": {
+        "name": "limit",
+        "in": "query",
+        "required": false,
+        "description": "Page size, 1-100.",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 20
+        }
+      },
+      "Cursor": {
+        "name": "cursor",
+        "in": "query",
+        "required": false,
+        "description": "Opaque continuation cursor from the previous page's `next_cursor`.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "RunStatusFilter": {
+        "name": "status",
+        "in": "query",
+        "required": false,
+        "description": "Comma-separated run statuses to include, for example `queued,running`.",
+        "schema": {
+          "type": "string",
+          "examples": [
+            "queued,running"
+          ]
+        }
+      },
+      "RunId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Opaque run ID.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "ArtifactId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Opaque artifact ID (`art_...`).",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": false,
+        "description": "Scoped to the calling token. The same key with the same normalized request returns the original run and sets `Idempotent-Replay: true`; the same key with a different request returns 409.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[!-~]+$"
+        }
+      },
+      "LastEventId": {
+        "name": "Last-Event-ID",
+        "in": "header",
+        "required": false,
+        "description": "Replay events after this sequence number. `last_event_id` is accepted as a query fallback for clients that cannot set headers.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        }
+      },
+      "ServerName": {
+        "name": "server_name",
+        "in": "query",
+        "required": false,
+        "description": "Same as `--ego-server-name`: select a named ego lite service. Up to 64 letters, digits, `-`, `_` or `.`.",
+        "schema": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "HelpTopic": {
+        "name": "topic",
+        "in": "query",
+        "required": false,
+        "description": "Help topic, as in `ego-browser help <topic>`.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "IfNoneMatch": {
+        "name": "If-None-Match",
+        "in": "header",
+        "required": false,
+        "description": "Return 304 when it matches the artifact's ETag.",
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Malformed JSON, a rejected path, an invalid mode/timeout, or an invalid cursor.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            },
+            "examples": {
+              "unsafe_path": {
+                "value": {
+                  "error": {
+                    "code": "invalid_request",
+                    "message": "output path \"../etc/passwd\": path must not contain `..`: \"../etc/passwd\"",
+                    "request_id": "rid_3f9a2c1b7d4e"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Missing, invalid or revoked bearer token.",
+        "headers": {
+          "WWW-Authenticate": {
+            "schema": {
+              "type": "string"
+            }
+          },
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "The token's scope is insufficient.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            },
+            "examples": {
+              "scope": {
+                "value": {
+                  "error": {
+                    "code": "forbidden",
+                    "message": "this operation requires the execute scope",
+                    "request_id": "rid_3f9a2c1b7d4e",
+                    "details": {
+                      "required": "execute",
+                      "granted": "readonly"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "The run, artifact or endpoint was not found.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "The request conflicts with current state, for example an idempotency key reuse, a finished run, or an artifact still pinned by an active run.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "PayloadTooLarge": {
+        "description": "The request, script or artifact exceeds a configured limit.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "TooManyRequests": {
+        "description": "The queued+running run limit was reached.",
+        "headers": {
+          "Retry-After": {
+            "$ref": "#/components/headers/RetryAfter"
+          },
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "InsufficientStorage": {
+        "description": "The artifact store cannot make room, typically because active runs pin the remaining artifacts.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "InternalError": {
+        "description": "The bridge could not complete the request. Details are logged with the request ID; no secret is returned.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "request_id"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "examples": [
+              "invalid_request",
+              "invalid_json",
+              "invalid_body",
+              "invalid_path",
+              "body_too_large",
+              "unauthorized",
+              "forbidden",
+              "not_found",
+              "idempotency_conflict",
+              "run_not_active",
+              "artifact_in_use",
+              "artifact_too_large",
+              "storage_full",
+              "too_many_runs",
+              "internal_error"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "details": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "ErrorEnvelope": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/Error"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Scope": {
+        "type": "string",
+        "enum": [
+          "readonly",
+          "execute",
+          "admin"
+        ],
+        "description": "Ordered from least to most privileged. New tokens default to `execute`. Only `admin` may change persisted settings."
+      },
+      "RunMode": {
+        "type": "string",
+        "enum": [
+          "workspace",
+          "mirror"
+        ],
+        "default": "workspace",
+        "description": "`workspace` uses a fresh working directory and relative paths; no preamble is injected. `mirror` is the explicit compatibility mode for absolute POSIX caller paths."
+      },
+      "RunStatus": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "succeeded",
+          "failed",
+          "cancelled",
+          "timed_out"
+        ],
+        "description": "`timed_out` means the run hit its time limit and exit code 124. `cancelled` includes `DELETE /v1/runs/{id}` and (optionally) SSE disconnect cancellation, with exit code 130."
+      },
+      "Limits": {
+        "type": "object",
+        "properties": {
+          "max_request_bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_script_bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_inputs": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_outputs": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_concurrent_runs": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_queued_runs": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "default_timeout_ms": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_timeout_ms": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_stream_bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_output_bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_artifact_bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_artifact_store_bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "artifact_ttl_seconds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "event_buffer_bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_idempotency_key_bytes": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "Capabilities": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "bridge_version",
+          "modes",
+          "default_mode",
+          "auth",
+          "features",
+          "limits"
+        ],
+        "properties": {
+          "api_version": {
+            "type": "string",
+            "examples": [
+              "v1"
+            ]
+          },
+          "bridge_version": {
+            "type": "string"
+          },
+          "modes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunMode"
+            }
+          },
+          "default_mode": {
+            "$ref": "#/components/schemas/RunMode"
+          },
+          "auth": {
+            "type": "object",
+            "properties": {
+              "scheme": {
+                "type": "string",
+                "examples": [
+                  "bearer"
+                ]
+              },
+              "scopes": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Scope"
+                }
+              },
+              "query_token": {
+                "type": "boolean",
+                "description": "Whether `?token=` is accepted. Off by default; it never changes the token's scope."
+              }
+            },
+            "additionalProperties": false
+          },
+          "features": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "boolean"
+            }
+          },
+          "limits": {
+            "$ref": "#/components/schemas/Limits"
+          },
+          "links": {
+            "type": "object",
+            "properties": {
+              "openapi": {
+                "type": "string"
+              },
+              "docs": {
+                "type": "string"
+              },
+              "mcp": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "EgoCommandResult": {
+        "type": "object",
+        "required": [
+          "stdout",
+          "stderr",
+          "exit_code",
+          "timed_out",
+          "cancelled"
+        ],
+        "properties": {
+          "stdout": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          },
+          "exit_code": {
+            "type": "integer"
+          },
+          "timed_out": {
+            "type": "boolean"
+          },
+          "cancelled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RunInputRequest": {
+        "type": "object",
+        "required": [
+          "path",
+          "artifact_id"
+        ],
+        "description": "An uploaded artifact and the path it is written to. Workspace mode requires a relative `path` (no `.`/`..`, no drive/UNC prefix, no backslash). Mirror mode requires an absolute POSIX caller path.",
+        "properties": {
+          "path": {
+            "type": "string",
+            "examples": [
+              "input/report.pdf"
+            ]
+          },
+          "artifact_id": {
+            "type": "string",
+            "examples": [
+              "art_0123456789abcdef0123456789abcdef"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateRunRequest": {
+        "type": "object",
+        "required": [
+          "script"
+        ],
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/RunMode"
+          },
+          "script": {
+            "type": "string",
+            "maxLength": 4194304,
+            "description": "JavaScript passed to `ego-browser nodejs` via stdin. In workspace mode no content is prepended or appended; scripts with static imports are run with `--input-type=module` automatically."
+          },
+          "server_name": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "print": {
+            "type": "boolean",
+            "default": false
+          },
+          "strip_types": {
+            "type": "boolean",
+            "default": false
+          },
+          "input_type": {
+            "type": "string",
+            "enum": [
+              "module",
+              "commonjs"
+            ]
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Defaults to the server's default timeout and is capped by its maximum."
+          },
+          "inputs": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/components/schemas/RunInputRequest"
+            }
+          },
+          "outputs": {
+            "type": "array",
+            "maxItems": 128,
+            "description": "Workspace mode only: relative files or directories to return. Nothing undeclared is returned. Mirror mode rejects this field.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "dirs": {
+            "type": "array",
+            "description": "Mirror mode only: absolute POSIX caller directories to create. Workspace mode rejects this field.",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "examples": [
+          {
+            "mode": "workspace",
+            "script": "import fs from \"node:fs/promises\";\nawait fs.mkdir(\"out\", { recursive: true });\nawait fs.writeFile(\"out/result.txt\", \"hello\");",
+            "outputs": [
+              "out"
+            ],
+            "timeout_ms": 60000
+          }
+        ]
+      },
+      "RunSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "mode",
+          "status",
+          "created_at",
+          "artifact_count"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/RunMode"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RunStatus"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "exit_code": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          },
+          "artifact_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "Artifact": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "size",
+          "sha256",
+          "content_type",
+          "created_at",
+          "source"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^art_[A-Za-z0-9_-]{8,48}$"
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name only; never used as a filesystem path."
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "upload",
+              "run"
+            ]
+          },
+          "run_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RunRecord": {
+        "type": "object",
+        "description": "A run summary plus its (capped) output and artifacts. `stdout`/`stderr` are bounded by the server's stream limit; use the SSE endpoint for incremental output.",
+        "required": [
+          "id",
+          "mode",
+          "status",
+          "created_at",
+          "artifact_count",
+          "timeout_ms",
+          "cancel_requested",
+          "stdout",
+          "stderr",
+          "artifacts",
+          "missing_outputs",
+          "skipped_outputs",
+          "artifact_errors"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/RunMode"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RunStatus"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "exit_code": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          },
+          "artifact_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "server_name": {
+            "type": "string"
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "cancel_requested": {
+            "type": "boolean"
+          },
+          "stdout": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          },
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Artifact"
+            }
+          },
+          "missing_outputs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "skipped_outputs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Declared outputs that were unsafe, symlinks, or over the size cap."
+          },
+          "artifact_errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "RunList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunSummary"
+            }
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ArtifactList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Artifact"
+            }
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HostSettings": {
+        "type": "object",
+        "required": [
+          "listen"
+        ],
+        "properties": {
+          "listen": {
+            "type": "string",
+            "examples": [
+              "127.0.0.1:8787"
+            ],
+            "description": "Address for the next server start. A CLI `--listen` overrides this file. Port 0 is rejected."
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "paths": {
+    "/healthz": {
+      "get": {
+        "tags": [
+          "meta"
+        ],
+        "security": [],
+        "summary": "Liveness check.",
+        "operationId": "healthz",
+        "responses": {
+          "200": {
+            "description": "The process is serving.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "examples": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "tags": [
+          "meta"
+        ],
+        "security": [],
+        "summary": "This OpenAPI 3.1 document.",
+        "operationId": "openapi",
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.1 JSON. It contains no credentials.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/docs": {
+      "get": {
+        "tags": [
+          "meta"
+        ],
+        "security": [],
+        "summary": "Interactive API documentation.",
+        "description": "A self-contained page that reads `/openapi.json`. The token input is kept in memory only; no token is embedded in the page.",
+        "operationId": "docs",
+        "responses": {
+          "200": {
+            "description": "HTML documentation UI.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/setup": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "security": [],
+        "summary": "Human-facing setup page.",
+        "description": "Shows the MCP endpoint and copy-ready client JSON. When the request carries a valid token, the snippets include that token and an admin token enables the settings form.",
+        "operationId": "setupPage",
+        "responses": {
+          "200": {
+            "description": "HTML setup page. Responses are `Cache-Control: no-store` with a restrictive CSP.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/setup/settings": {
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Persist the next listen address (admin only).",
+        "description": "Requires `admin` scope. Takes effect on the next server restart; rebinding is never live.",
+        "operationId": "saveSettings",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostSettings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved. The response includes the saved listen address and `restart_required: true`.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "saved",
+                    "listen",
+                    "restart_required"
+                  ],
+                  "properties": {
+                    "saved": {
+                      "type": "boolean"
+                    },
+                    "listen": {
+                      "type": "string"
+                    },
+                    "restart_required": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/v1/capabilities": {
+      "get": {
+        "tags": [
+          "meta"
+        ],
+        "summary": "Server capabilities and limits.",
+        "description": "Requires `readonly` scope or higher. Use this to discover modes, limits, scope names and documentation links.",
+        "operationId": "capabilities",
+        "responses": {
+          "200": {
+            "description": "Capabilities.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Capabilities"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/v1/ego/version": {
+      "get": {
+        "tags": [
+          "meta"
+        ],
+        "summary": "Same as `ego-browser --version`.",
+        "description": "Requires `readonly` scope or higher. Runs the host's CLI; non-zero exit codes are returned in the body, not as HTTP errors.",
+        "operationId": "egoVersion",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ServerName"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "CLI streams and exit code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EgoCommandResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/v1/ego/skill": {
+      "get": {
+        "tags": [
+          "meta"
+        ],
+        "summary": "Same as `ego-browser skill`.",
+        "operationId": "egoSkill",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ServerName"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The host's ego-browser guide on stdout.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EgoCommandResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/v1/ego/help": {
+      "get": {
+        "tags": [
+          "meta"
+        ],
+        "summary": "Same as `ego-browser help [topic]`.",
+        "operationId": "egoHelp",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/HelpTopic"
+          },
+          {
+            "$ref": "#/components/parameters/ServerName"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Help output.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EgoCommandResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/v1/runs": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "List runs, newest first.",
+        "description": "Requires `readonly` scope or higher. Pagination uses the `next_cursor` value; statuses can be filtered with a comma-separated `status`.",
+        "operationId": "listRuns",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "$ref": "#/components/parameters/RunStatusFilter"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of run summaries.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Create an asynchronous run.",
+        "description": "Requires `execute` scope. Returns 202 immediately; poll `GET /v1/runs/{id}` or stream `GET /v1/runs/{id}/events`. `workspace` is the default: inputs are uploaded artifacts written to relative paths, and only declared relative outputs are returned. Absolute paths, `..`, drive/UNC prefixes, backslashes and escaping symlinks are rejected. `mirror` accepts absolute POSIX caller paths and returns every changed file.\n\nIdempotency: the same `Idempotency-Key` and request returns the original run with `Idempotent-Replay: true`; a different request on the same key returns 409.",
+        "operationId": "createRun",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRunRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Queued run. The body is the run record; `Location` points at it.",
+            "headers": {
+              "Location": {
+                "$ref": "#/components/headers/Location"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              },
+              "Idempotent-Replay": {
+                "description": "Present and `true` when this response replays an earlier request with the same Idempotency-Key.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunRecord"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/v1/runs/{id}": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Get one run.",
+        "description": "Requires `readonly` scope or higher. Includes status, timestamps, exit code, error, capped stdout/stderr and the artifact list.",
+        "operationId": "getRun",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RunId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunRecord"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Cancel an active run.",
+        "description": "Requires `execute` scope. Cancellation reuses the process-group/process-tree cleanup, so children cannot outlive the run. A queued run is cancelled before it starts. Terminal runs return 409 `run_not_active`. The response is 200 when the run reached a terminal state within the wait window, otherwise 202.",
+        "operationId": "cancelRun",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RunId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The run is terminal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunRecord"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Cancellation was requested; the run is still winding down.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunRecord"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/v1/runs/{id}/events": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Stream run events as Server-Sent Events.",
+        "description": "Requires `readonly` scope or higher; `cancel_on_disconnect=true` additionally requires `execute`. The stream replays retained events, then follows the run until a `done` event. `Last-Event-ID` (or `last_event_id`) resumes after a sequence number; if the requested point was already dropped, a `reset` event reports `earliest_seq`. A keep-alive comment is sent every 15 seconds.\n\nThe per-run buffer is bounded (default 4 MiB). Old events are dropped for slow clients instead of blocking the process output readers; reconnect and resume with `Last-Event-ID`. Output chunks are base64 so arbitrary bytes survive.\n\nEvent types: `status`, `stdout`, `stderr`, `artifact`, `done`, and synthetic `reset`. Every event data object contains `type`, `seq` and `run_id`. `done` carries `status`, `exit_code` and the artifact list. With `cancel_on_disconnect=true`, dropping the SSE response cancels the run.",
+        "operationId": "runEvents",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RunId"
+          },
+          {
+            "$ref": "#/components/parameters/LastEventId"
+          },
+          {
+            "name": "last_event_id",
+            "in": "query",
+            "required": false,
+            "description": "Query fallback for `Last-Event-ID`.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cancel_on_disconnect",
+            "in": "query",
+            "required": false,
+            "description": "Cancel the run when the SSE response is dropped. Requires `execute` scope.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE stream. `id:` is the event sequence number; `event:` is one of status/stdout/stderr/artifact/done/reset.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              },
+              "X-Accel-Buffering": {
+                "description": "Always `no` so proxies do not buffer the stream.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "examples": {
+                  "status": {
+                    "summary": "status",
+                    "value": "id: 1\nevent: status\ndata: {\"type\":\"status\",\"seq\":1,\"run_id\":\"run_1a2b_00000001\",\"status\":\"running\",\"exit_code\":null,\"error\":null,\"at\":\"2026-01-01T00:00:00.000Z\"}\n\n"
+                  },
+                  "stdout": {
+                    "summary": "stdout chunk (base64)",
+                    "value": "id: 2\nevent: stdout\ndata: {\"type\":\"stdout\",\"seq\":2,\"run_id\":\"run_1a2b_00000001\",\"encoding\":\"base64\",\"data_base64\":\"aGVsbG8K\"}\n\n"
+                  },
+                  "done": {
+                    "summary": "done",
+                    "value": "id: 5\nevent: done\ndata: {\"type\":\"done\",\"seq\":5,\"run_id\":\"run_1a2b_00000001\",\"status\":\"succeeded\",\"exit_code\":0,\"artifacts\":[]}\n\n"
+                  },
+                  "reset": {
+                    "summary": "reset after buffer loss",
+                    "value": "event: reset\ndata: {\"run_id\":\"run_1a2b_00000001\",\"earliest_seq\":42}\n\n"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/v1/artifacts": {
+      "get": {
+        "tags": [
+          "artifacts"
+        ],
+        "summary": "List artifacts, newest first.",
+        "description": "Requires `readonly` scope or higher.",
+        "operationId": "listArtifacts",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of artifact metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "artifacts"
+        ],
+        "summary": "Upload an artifact as raw bytes.",
+        "description": "Requires `execute` scope. The body is the file content (`application/octet-stream` or any type plus `X-Artifact-Name`). The upload is streamed to disk; over-limit uploads are aborted and removed. Artifacts are subject to a per-file limit, a total store capacity and a TTL. Deleting an artifact that a queued/running run uses returns 409. A 429 is not used here; the upload either waits for an upload slot or returns 507 when the store cannot make room.",
+        "operationId": "uploadArtifact",
+        "parameters": [
+          {
+            "name": "X-Artifact-Name",
+            "in": "header",
+            "required": false,
+            "description": "Display name only. It is sanitized and never used as a filesystem path.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": false,
+            "description": "Query fallback for `X-Artifact-Name`.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Stored artifact metadata.",
+            "headers": {
+              "Location": {
+                "$ref": "#/components/headers/Location"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Artifact"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "507": {
+            "$ref": "#/components/responses/InsufficientStorage"
+          }
+        }
+      }
+    },
+    "/v1/artifacts/{id}": {
+      "get": {
+        "tags": [
+          "artifacts"
+        ],
+        "summary": "Get artifact metadata.",
+        "operationId": "getArtifact",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ArtifactId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Artifact metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Artifact"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "artifacts"
+        ],
+        "summary": "Delete an artifact.",
+        "description": "Requires `execute` scope. Returns 204. An artifact pinned by a queued or running run returns 409 `artifact_in_use`.",
+        "operationId": "deleteArtifact",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ArtifactId"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/v1/artifacts/{id}/content": {
+      "get": {
+        "tags": [
+          "artifacts"
+        ],
+        "summary": "Download artifact bytes.",
+        "description": "Requires `readonly` scope or higher. Use the opaque `id`, never a path.",
+        "operationId": "downloadArtifact",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ArtifactId"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Artifact bytes.",
+            "headers": {
+              "Content-Type": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified; the ETag matches.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/mcp": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "MCP Streamable HTTP endpoint.",
+        "description": "Requires `execute` scope because its tools run host processes. The `nodejs` tool defaults to `mode: \"workspace\"`; the bundled `ego-browser` client sends `mode: \"mirror\"` explicitly for absolute-path compatibility. `skill`, `help` and `version` are unchanged. Transport-level errors (including a 405 from the MCP service) are MCP protocol responses, not the REST ErrorEnvelope; all /v1 errors use the envelope.",
+        "operationId": "mcp",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "JSON-RPC request or notification."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-RPC response, or an SSE stream when the client accepts `text/event-stream`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    }
+  }
+}

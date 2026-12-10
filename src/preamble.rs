@@ -14,7 +14,7 @@ pub fn render(
     mirror_root: &Path,
     script_module: Option<&str>,
 ) -> Result<String, serde_json::Error> {
-    let root = serde_json::to_string(&mirror_root.to_string_lossy())?;
+    let root = serde_json::to_string(&crate::paths::plain_path_string(mirror_root))?;
     let module = serde_json::to_string(&script_module)?;
     Ok(TEMPLATE
         .replacen(ROOT_PLACEHOLDER, &root, 1)

@@ -6,275 +6,279 @@ ego-bridge is an independent project, not affiliated with or endorsed by Citro L
 
 ego lite runs on one Mac or Windows PC. Its `ego-browser` command talks to the app over
 local IPC, which only works on that machine. `ego-bridge` puts an authenticated
-MCP server (Streamable HTTP) in front of it, and ships a drop-in `ego-browser`
-client for the other machines. Agents there keep typing the same commands and
-writing the same scripts, file paths included.
+MCP server (Streamable HTTP) and a versioned REST API in front of it, and ships a
+drop-in `ego-browser` client for other machines.
 
 ```
- other machine (any network)                       host Mac/Windows (ego lite)
-┌───────────────────────────┐                    ┌────────────────────────────────┐
-│ agent                     │   HTTPS + token    │ ego-bridge serve               │
-│  └ ego-browser  (client) ─┼──── MCP /mcp ─────▶│  └ ego-browser ── local IPC ──▶ │ ego lite
-│  └ or any MCP client      │                    │     (per-run file mirror)      │
-└───────────────────────────┘                    └────────────────────────────────┘
+ other machine                                      host Mac/Windows (ego lite)
+┌───────────────────────────┐                    ┌──────────────────────────────────┐
+│ agent / curl / SDK        │  HTTPS + token     │ ego-bridge serve                 │
+│  ├ MCP  ──────────────────┼──── /mcp ─────────▶│  ├ RunManager / Executor         │
+│  ├ REST ──────────────────┼──── /v1  ─────────▶│  ├ per-run workspace or mirror   │
+│  └ ego-browser (client) ──┼──── MCP ──────────▶│  └ ego-browser ── local IPC ───▶ │ ego lite
+└───────────────────────────┘                    └──────────────────────────────────┘
 ```
 
-## What stays the same
+Two interfaces share one execution core:
 
-| You run on the client | What happens |
-|---|---|
-| `ego-browser skill` | The host's guide, matching the host's ego lite version |
-| `ego-browser nodejs -e '…'`, `nodejs < file.js`, heredoc, positional script | Runs on the host; stdout, stderr and the exit code come back unchanged |
-| `nodejs --print`, `--strip-types`, `--input-type=…` | Passed through |
-| `ego-browser help [topic]`, `--version`, `--ego-server-name=<name>` | Passed through |
-| Absolute paths in scripts (`node:fs`, `page.screenshot({ path })`, `setInputFiles`, `FileChooser.setFiles`, `download.saveAs`, `page.fetch(…, { saveAs })`) | Refer to **the client's** filesystem (see below) |
+- **MCP** at `/mcp` keeps the ego-browser agent workflow unchanged.
+- **REST** at `/v1` adds asynchronous runs, SSE output, artifacts and OpenAPI.
+- **Setup** at `/setup`, **docs** at `/docs`, **schema** at `/openapi.json`.
 
-What is different:
+The full REST reference, examples and limits are in
+[docs/http-api.md](docs/http-api.md).
 
-- Windows is supported as a host; clients currently use POSIX paths. Windows
-  client paths are not supported yet.
-- `ego-browser import …` and `ego-browser upgrade` are refused. They change the
-  host's browser, so run them on the host.
-- The interactive REPL and `nodejs --sdk-path` are not available.
-- Output arrives when the script ends, not while it runs.
-- `localhost` in a script means the host, not the client.
-- A script with static `import`/`export` declarations runs as a module file on
-  the host, so stack traces name that file instead of `[eval]` (line numbers
-  are unchanged).
-- Processes a script leaves running in the background are stopped when the
-  script ends. Stopping the client (Ctrl-C) stops the run on the host.
+## Quick start on Windows (recommended)
 
-### How file paths work
+Run `start-ego-bridge.bat` from a **normal, non-elevated** terminal in the folder
+that contains the project or installed binary:
 
-Each run gets a fresh mirror folder on the host that stands in for the client's
-filesystem. The client scans the script for absolute path literals:
+```bat
+start-ego-bridge.bat
+```
 
-- files that exist locally are sent along;
-- directories that exist locally are created empty in the mirror (so writes into
-  them succeed);
-- the parent directory of a path that does not exist yet is created too.
+Windows release archives include `start-ego-bridge.bat` next to the binary.
 
-On the host, a small preamble maps every absolute path the script uses through
-`node:fs`, `node:fs/promises` and the ego APIs above into the mirror, and maps
-paths reported back (`realpath`, `mkdtemp`, error messages) to client paths.
-After the run, every file the script created or changed comes back and is
-written to the same path on the client. The mirror is then deleted.
+The script:
 
-Limits: a file the script *reads* through a path assembled at run time (not
-written out in the script) is not sent. Neither are directory contents
-(`readdir` of a client folder sees only what was sent). Writes always come
-back, however the path was built.
+1. Refuses an elevated terminal (ego lite rejects an elevated `ego-browser`).
+2. Uses `target\release\ego-bridge.exe`, then `ego-bridge.exe` on `PATH`.
+3. If neither exists, runs `cargo build --release --locked` when Cargo is
+   available, otherwise exits with a clear error.
+4. Uses `EGO_BRIDGE_LISTEN` when set. Otherwise it reads the same
+   `settings.json` as `serve` (falling back to `127.0.0.1:8787`) for the health
+   check and printed URLs; it does not pass a `--listen` override.
+5. Creates a persistent `start-bat-agent` token with **execute** scope only
+   when that name does not already exist. It never creates an admin token by
+   default, never prints the token, and writes no token file; the server stores
+   only its hash.
+6. On the first run (or after `--new-token`) it opens
+   `…/setup#token=...`. The fragment is read only by the page and removed from
+   the address bar. On later runs it cannot recover the plaintext, so it opens
+   the plain Setup page and tells you to use the token already saved in your
+   MCP config, or to run `start-ego-bridge.bat --new-token` to rotate.
+7. Prints the Setup, docs, MCP and OpenAPI URLs and these numbered steps:
+   open Setup → copy the Kimi Code or generic MCP JSON → add it to the agent's
+   MCP configuration → reload the agent.
+8. Stays in the foreground. Press Ctrl+C to stop gracefully; closing the
+   window attempts a graceful `ctrl_close` shutdown, but Windows may terminate a
+   console process after its short close timeout, so treat window close as a
+   best-effort/hard stop. No normal-exit revoke happens, so saved MCP configurations keep
+   working. `EGO_BRIDGE_NO_BROWSER=1` suppresses the browser launch for
+   automation; on a first run without a browser, use `--new-token` without that
+   variable if you need the fragment.
 
-## Install
+## Manual start
 
-Download a release archive for your platform from
-[Releases](https://github.com/nguyenvanduocit/ego-bridge/releases) (macOS
-arm64/x86_64, Linux x86_64/arm64 static), or build with Cargo (Rust 1.89+):
+Build once (Rust 1.89 or newer):
 
 ```sh
-cargo install ego-bridge --locked
+cargo build --release --locked
 ```
 
-The same `ego-bridge` binary is the server and the client.
-
-## Host setup (Windows with ego lite)
-
-Windows support currently uses a foreground server. Build with Rust 1.89 or newer,
-then start it from a **normal, non-elevated Windows terminal** in the interactive
-user session. ego lite rejects an elevated `ego-browser`, including one launched
-by an elevated OpenSSH session.
-
-```powershell
-cargo install --path . --locked
-ego-bridge token add wsl
-ego-bridge serve
-```
-
-The default CLI lookup checks `ego-browser.exe` on PATH and then
-`%USERPROFILE%\.local\share\ego\active_version_dir\ego-browser.exe`. You can also
-pass `--ego-browser <path>` explicitly. `service install` remains macOS-only;
-do not start the Windows server from an elevated terminal or service.
-
-With either host, open `/setup` in a browser to see the MCP URL and ready-to-copy
-JSON for a client. The page never invents a token: it uses `<TOKEN>` unless the
-request itself is authenticated. Authenticated operators can also edit the
-persisted listen address there; it takes effect on the next restart. On a server
-started with `--allow-query-token`, open `/setup?token=...` to fill the token and
-show the query-string variant automatically.
-
-The default listen address is **`0.0.0.0:8787`**, stored in
-`settings.json` under the bridge home. That listens on every interface, so use a
-host firewall or a private network, and do not expose the port directly to the
-public internet. A `--listen` CLI value overrides the saved setting. For a
-loopback-only server:
+Create a token and start the server:
 
 ```sh
-ego-bridge serve --listen 127.0.0.1:8787
+./target/release/ego-bridge token add my-agent
+./target/release/ego-bridge serve
 ```
 
-A WSL client can then connect through a loopback tunnel:
+On Windows use `target\release\ego-bridge.exe` and a normal, non-elevated
+interactive terminal. The default listen address is **`127.0.0.1:8787`**.
+Publish it with a tunnel (Tailscale, Cloudflare Tunnel, SSH forwarding) or pass
+`--listen 0.0.0.0:8787` explicitly if you really need a non-loopback bind.
 
-```sh
-ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 <windows-user>@<windows-host>
+Open the Setup page and copy the MCP JSON:
+
+```
+http://127.0.0.1:8787/setup
 ```
 
-This SSH session only forwards TCP; it does not launch `ego-browser`, so the
-elevated-token restriction does not apply.
+The page fills a token only when the request is authenticated or when it is
+opened with a fragment such as `/setup#token=...`. A fragment is never sent to
+the server, and the page removes it from the address bar after reading it.
+Query-string tokens remain opt-in and off by default.
 
-## Host setup (the Mac with ego lite)
+## Workspace mode vs mirror mode
+
+`workspace` is the default for REST and direct MCP `nodejs` calls. `mirror` is
+the explicit compatibility mode used by the bundled `ego-browser` client.
+
+| | `workspace` (default) | `mirror` (compatibility) |
+|---|---|---|
+| Working directory | Fresh empty directory per run | Host cwd; script paths map into a per-run mirror |
+| Script paths | Relative paths, e.g. `out/shot.png` | Absolute POSIX caller paths, e.g. `/home/me/shot.png` |
+| Inputs | Artifact uploaded to a relative target path | Files keyed by absolute caller path |
+| Outputs | Only relative paths listed in `outputs` | Every changed file is returned |
+| JavaScript injection | None: no preamble, no hooks, no SDK patching | Preamble maps `fs`, `Page`, `Download`, file chooser |
+| Best for | API/SDK callers, isolation, predictable artifacts | Existing `ego-browser` scripts and the bundled client |
+
+Workspace mode still executes the script with the host user's permissions. It
+is not an OS sandbox; path validation only controls the paths accepted through
+the API. Do not run untrusted scripts.
+
+## MCP
+
+MCP clients use `POST /mcp` (Streamable HTTP) with
+`Authorization: Bearer <token>`. Tools:
+
+- `skill` — the host's ego-browser guide.
+- `help [topic]` — `ego-browser help`.
+- `version` — ego lite, Chromium and Node versions.
+- `nodejs` — run a script. Workspace mode by default; pass `mode: "mirror"` for
+  absolute caller paths.
+
+The bundled client (`ego-bridge client`, or the binary linked as `ego-browser`)
+continues to use mirror mode explicitly, so existing scripts with absolute
+paths keep working:
 
 ```sh
-# 1. One token per client machine. It is printed once; only its hash is stored.
+ego-bridge connect --url https://host.example.ts.net/mcp --token egb_…
+ln -s "$(command -v ego-bridge)" ~/.local/bin/ego-browser
+ego-browser nodejs -e 'await page.goto("https://example.com")'
+```
+
+Windows clients currently use POSIX caller paths for the drop-in mirror mode;
+Windows client paths remain unsupported. Windows is fully supported as a host.
+
+## REST API
+
+All `/v1` endpoints require a bearer token. The main surface:
+
+- `GET /v1/capabilities`
+- `GET /v1/ego/version|skill|help`
+- `POST /v1/runs`, `GET /v1/runs`, `GET /v1/runs/{id}`, `DELETE /v1/runs/{id}`
+- `GET /v1/runs/{id}/events` (SSE, `Last-Event-ID`, disconnect cancellation)
+- `POST/GET /v1/artifacts`, `GET/DELETE /v1/artifacts/{id}`,
+  `GET /v1/artifacts/{id}/content`
+- `GET /openapi.json`, `GET /docs`
+
+A minimal run:
+
+```sh
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"script":"console.log(\"hello\")","outputs":[]}' \
+  http://127.0.0.1:8787/v1/runs
+```
+
+Follow it with `GET /v1/runs/{id}` or stream it with SSE. See
+[docs/http-api.md](docs/http-api.md) for scopes, errors, pagination,
+idempotency, artifacts, Python/JavaScript examples and every response field.
+
+## Scopes and security
+
+Tokens have one of three ordered scopes:
+
+- `readonly` — read capabilities, ego metadata, runs, output and artifacts.
+- `execute` — everything readonly plus create/cancel runs and manage artifacts.
+  This is the default for new tokens.
+- `admin` — everything execute plus `POST /setup/settings`.
+
+```sh
+ego-bridge token add agent-a                 # execute
+ego-bridge token add dashboard --scope readonly
+ego-bridge token add operator --scope admin
+```
+
+Only SHA-256 digests are stored in `tokens.json`. Revocation takes effect on the
+next request. MCP requires `execute`; Setup settings require `admin`.
+
+Security defaults and boundaries:
+
+- The default listen address is loopback-only.
+- Query-string tokens are off unless `--allow-query-token` is set; a query
+  token carries the same scope as its normal bearer token and cannot escalate.
+- CORS is off unless exact origins are configured with `--cors-origin`.
+- Host-changing ego commands (`import`, `upgrade`) and `--sdk-path` are
+  unreachable through the bridge.
+- Run arguments are built from typed fields, and server names are validated.
+- Per-run request, output, stream, timeout, concurrency and artifact limits
+  apply.
+- A run's entire process tree is terminated when it ends (Unix process group,
+  Windows Job Object with `KILL_ON_JOB_CLOSE`), and server shutdown cancels
+  queued and active runs.
+- Audit records contain the script SHA-256 and size by default; the body is
+  written only with `--audit-script-body`. The audit log rotates by size.
+- A token is still a shell on the host: `nodejs` runs arbitrary Node.js code as
+  your user. Treat tokens like SSH keys and prefer a non-loopback bind only
+  behind a private network or tunnel.
+
+## Host setup (macOS, LaunchAgent)
+
+```sh
 ego-bridge token add pod-a
-
-# 2. Run the server as a LaunchAgent (starts at login, restarts if it dies).
-#    It must run inside your GUI session to reach ego lite, which the agent does.
 ego-bridge service install --listen 127.0.0.1:8787 \
   --allowed-host mac.your-tailnet.ts.net
 ```
 
-The example binds loopback explicitly because the global default is
-`0.0.0.0:8787`. Expose the loopback listener in one of these ways:
-
-| Clients can join your tailnet? | Expose with | MCP URL |
-|---|---|---|
-| Yes (recommended: nothing is public) | `tailscale serve --bg 8787` | `https://<host>.<tailnet>.ts.net/mcp` |
-| No | `tailscale funnel --bg 8787` | same URL, reachable from the internet |
-| No, prefer Cloudflare | a Cloudflare Tunnel to `http://127.0.0.1:8787` (add Cloudflare Access for a second factor) | `https://<your-hostname>/mcp` |
-
-Pass the public hostname with `--allowed-host` (repeatable, or
-`EGO_BRIDGE_ALLOWED_HOSTS=a,b`). Requests whose `Host` header is not
-`localhost`, `127.0.0.1`, `::1` or an allowed host are rejected, which blocks
-DNS-rebinding attacks.
-
-To run in the foreground instead: `ego-bridge serve --allowed-host …`.
-
-## Client setup (each other machine)
-
-```sh
-ego-bridge connect --url https://mac.your-tailnet.ts.net/mcp --token egb_…
-ln -s "$(command -v ego-bridge)" ~/.local/bin/ego-browser   # any dir early on PATH
-ego-browser --version    # prints the host's ego lite version
-```
-
-`connect` checks the URL and token, then saves them to
-`~/.config/ego-bridge/client.json` (mode 600). `EGO_BRIDGE_URL` and
-`EGO_BRIDGE_TOKEN` override the file. `ego-bridge client <args>` is the same as
-running the `ego-browser` link.
-
-Now install the regular ego-browser agent skill on that machine. It tells agents
-to run `ego-browser skill`, and everything after that works unchanged.
-
-### From an MCP client instead
-
-Point any Streamable HTTP MCP client at the URL with an
-`Authorization: Bearer <token>` header. For Claude Code:
-
-```sh
-claude mcp add --transport http ego-bridge https://mac.your-tailnet.ts.net/mcp \
-  --header "Authorization: Bearer egb_…"
-```
-
-Tools: `skill`, `help`, `version`, `nodejs`. `nodejs` takes the script plus
-optional `files` (`[{ path, content_base64 }]`) and `dirs`. Returned files are in
-`structuredContent.files`; images are also returned as image content, so the
-model can look at screenshots directly.
-
-## Security model
-
-The default listen address is `0.0.0.0:8787`, so every network interface can
-reach the endpoint unless the host firewall or network topology blocks it. The
-bearer token is mandatory, but a token is still a browser-automation credential.
-For internet-facing or shared networks, bind loopback and use SSH or a private
-overlay network, or allow only the required source subnets in the firewall.
-
-### Query-string tokens (opt-in)
-
-Bearer tokens are read from `Authorization: Bearer …` by default. Starting the
-server with `--allow-query-token` additionally accepts a single, unambiguous
-`?token=…` query parameter when the Authorization header is absent. A malformed
-or invalid Authorization header never falls back to the query value, and
-duplicate `token` parameters are rejected.
-
-Query tokens are **off by default** because URLs are routinely recorded by
-proxies, gateways, shell history, browser history, error pages, and monitoring.
-Use them only for a trusted local network or tunnel where a client cannot set a
-header, and rotate the token if that URL may have been retained.
-
-**A token is a shell on the host.** `nodejs` runs arbitrary Node.js code as
-your user on the host, inside your logged-in browser, with every session it
-holds. The path mirror is a compatibility feature, not a sandbox. Treat tokens
-like SSH keys:
-
-- give each machine its own token, and keep tokens in a password manager;
-- prefer tailnet-only exposure (`tailscale serve`) over public exposure;
-- consider a dedicated ego lite profile that is not signed in to your bank or
-  primary email.
-
-What the bridge does enforce:
-
-- bearer-token auth on `/mcp`, per client, revocable instantly
-  (`ego-bridge token revoke <name>`; the token file is re-read on every request);
-- only SHA-256 digests of tokens are stored (`tokens.json`, mode 600);
-- `Host` header allow-list;
-- callers never pass raw arguments to `ego-browser`; arguments are built from
-  typed fields, so `import`/`upgrade` cannot be reached, and server names are
-  validated;
-- limits on request size, concurrent runs, run time, output size;
-- an audit log of every call: client, tool, script, files in and out, exit
-  code, duration (`audit.jsonl`, mode 600; it contains scripts, so treat it
-  as sensitive).
-
-Kill switch: `ego-bridge service uninstall` (or `tailscale serve reset` /
-`tailscale funnel reset`) cuts every client off at once.
+The LaunchAgent must run in the logged-in Aqua session because ego-browser
+reaches ego lite over Mach IPC. Expose the loopback listener with Tailscale or
+another tunnel; pass the public hostname with `--allowed-host` so the MCP
+transport accepts it. `service install` is macOS-only.
 
 ## Operations
 
-Everything lives in `~/.config/ego-bridge` (override with `EGO_BRIDGE_HOME`):
+By default everything lives in `~/.config/ego-bridge`
+(`%USERPROFILE%\.config\ego-bridge` on Windows), overridable with
+`EGO_BRIDGE_HOME`:
 
 | File | Purpose |
 |---|---|
-| `tokens.json` | client names and token digests (host) |
-| `audit.jsonl` | one JSON line per call (host) |
-| `serve.log` | LaunchAgent stdout/stderr (host) |
-| `runs/` | per-run mirrors, deleted after each run and on start (host) |
-| `client.json` | URL and token (client) |
+| `tokens.json` | client names, scopes and token digests |
+| `audit.jsonl` | one JSON record per execution; rotated by size |
+| `settings.json` | persisted listen address |
+| `runs/` | per-run workspaces/mirrors; deleted after each run and on start |
+| `artifacts/` | uploaded and produced artifacts with metadata |
+| `serve.log` | LaunchAgent stdout/stderr |
+| `client.json` | client URL and token |
+
+Useful commands:
 
 ```sh
 ego-bridge token list
 ego-bridge token revoke pod-a
 tail -f ~/.config/ego-bridge/audit.jsonl
-launchctl print gui/$(id -u)/io.github.nguyenvanduocit.ego-bridge   # service state
-curl -s http://127.0.0.1:8787/healthz                              # liveness, no auth
+curl -s http://127.0.0.1:8787/healthz
 ```
 
 ### `serve` options
 
-| Flag | Default | |
+| Flag | Default | Notes |
 |---|---|---|
-| `--listen` | `0.0.0.0:8787` | overrides `settings.json`; also `EGO_BRIDGE_LISTEN` |
-| `--ego-browser` | `ego-browser` on PATH, then `~/.local/bin/ego-browser` | also `EGO_BROWSER_BIN` |
-| `--allowed-host` | none | repeatable; also `EGO_BRIDGE_ALLOWED_HOSTS` |
-| `--allow-query-token` | `false` | accept `?token=…` when no Authorization header; also `EGO_BRIDGE_ALLOW_QUERY_TOKEN` |
-| `--max-concurrent-runs` | 4 | |
-| `--default-timeout` | 10m | runs that exceed it exit with 124 |
-| `--max-timeout` | 60m | cap for the `timeout_ms` a caller asks for |
-| `--max-request-mib` | 160 | script plus base64 input files |
-| `--max-output-mib` | 64 | total size of returned files per run |
-| `--max-stream-mib` | 16 | stdout/stderr kept per run |
+| `--listen` | `127.0.0.1:8787` | overrides `settings.json`; also `EGO_BRIDGE_LISTEN` |
+| `--ego-browser` | PATH, then the per-user ego lite CLI | also `EGO_BROWSER_BIN` |
+| `--allowed-host` | none | repeatable; MCP Host allow-list |
+| `--allow-query-token` | `false` | accept `?token=…` when no Authorization header |
+| `--cors-origin` | none | repeatable exact origin; CORS off when empty |
+| `--max-concurrent-runs` | `4` | running scripts |
+| `--max-queued-runs` | `64` | queued runs in addition to running slots |
+| `--default-timeout` | `10m` | no explicit `timeout_ms` |
+| `--max-timeout` | `60m` | cap for `timeout_ms` |
+| `--max-request-mib` | `160` | JSON request body |
+| `--max-output-mib` | `64` | total returned files per run |
+| `--max-artifact-mib` | `64` | single uploaded/produced artifact |
+| `--max-artifact-store-mib` | `1024` | total artifact store |
+| `--artifact-ttl` | `7d` | unpinned artifact retention |
+| `--max-stream-mib` | `16` | stdout/stderr kept per run |
+| `--event-buffer-kib` | `4096` | per-run SSE replay buffer |
+| `--audit-script-body` | `false` | write script bodies to audit log |
+| `--max-audit-mib` | `16` | audit rotation size; three rotated files kept |
 
-The client sends at most 64 MiB per file and 96 MiB in total.
+Run `ego-bridge serve --help` for the current list.
 
 ## Development
 
 ```sh
-cargo test        # unit tests, plus end-to-end tests with a fake ego-browser (needs Node 22.15+)
-cargo clippy --all-targets -- -D warnings
+cargo fmt --all --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
 ```
 
-The end-to-end tests start a real server and drive the real client binary; the
-fake `ego-browser` runs scripts in plain Node, so the JavaScript preamble's path
-mapping is exercised for real. Design notes are in [docs/design.md](docs/design.md).
+The test suite uses a fake `ego-browser` driven by Node 22.15+; it exercises
+the bridge, workspace and mirror plumbing without requiring a live ego lite
+installation. It is not a substitute for a live ego lite smoke test after an
+upgrade. Design notes are in [docs/design.md](docs/design.md).
 
 ## License
 

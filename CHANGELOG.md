@@ -2,19 +2,84 @@
 
 ## Unreleased
 
-- Add initial Windows host support for foreground `serve`, including per-user
-  CLI discovery, Windows file URLs and path mirroring, `.exe` client detection,
-  and process-tree cleanup. The server must run in a non-elevated interactive
-  Windows terminal; `service install` remains macOS-only.
-- Add a `/setup` page that shows the MCP endpoint and copyable JSON for Kimi or
-  generic MCP clients. It fills the token only when the setup request itself is
-  authenticated.
-- Persist the host listen address in `settings.json`, editable from an
-  authenticated `/setup` form. The default is now `0.0.0.0:8787`; a CLI
-  `--listen` still overrides it. Changes apply on restart.
-- Add opt-in `--allow-query-token` support for clients that cannot set an
-  Authorization header. Query tokens stay disabled by default because URLs leak
-  into logs and history.
+### Added
+
+- **Workspace mode** as the default for REST and direct MCP `nodejs` calls.
+  Each run gets a fresh working directory, inputs are uploaded to relative
+  paths, outputs are a relative whitelist, and no JavaScript preamble, loader or
+  SDK hook is injected. The official `ego-browser` CLI is still the only
+  executor.
+- **Versioned HTTP API** at `/v1`: capabilities, ego metadata commands,
+  asynchronous runs, pagination and status filters, cancellation, SSE output,
+  artifact upload/list/metadata/download/delete, idempotency keys and unified
+  structured errors with request IDs.
+- **SSE run events** with `Last-Event-ID` replay, bounded per-run event buffers,
+  heartbeats, synthetic `reset` after buffer loss, and optional
+  `cancel_on_disconnect` cancellation.
+- **Artifact store** with opaque IDs, streamed uploads, SHA-256 metadata,
+  per-file/total/TTL limits, pinned run inputs, and safe temporary-directory
+  cleanup.
+- **Scopes**: `readonly`, `execute` and `admin`; `execute` is the default for new
+  tokens, existing token files without a scope migrate to `execute`, and
+  `/setup/settings` requires `admin`.
+- **OpenAPI 3.1** at `/openapi.json` and a self-contained documentation UI at
+  `/docs`.
+- **Windows launcher** `start-ego-bridge.bat`: non-elevated check, release
+  binary discovery/build fallback, `EGO_BRIDGE_LISTEN`/`settings.json`
+  resolution, persistent `start-bat-agent` execute token, first-run/`--new-token`
+  Setup fragment, `/healthz` wait, Setup/docs/MCP URLs and numbered connection
+  steps. It never creates an admin token by default and does not revoke the
+  agent token on normal exit.
+- **Documentation**: `docs/http-api.md`, plus updated README, design notes and
+  Setup page guidance for Kimi Code and generic MCP JSON.
+- **Windows CI and release target** (`x86_64-pc-windows-msvc`).
+- Cross-platform integration tests with a Node-based fake `ego-browser`.
+
+### Changed
+
+- The default listen address is now **`127.0.0.1:8787`** instead of
+  `0.0.0.0:8787`. Expose the loopback listener with a tunnel or pass a
+  non-loopback `--listen` explicitly.
+- The bundled `ego-browser` client explicitly selects `mode: "mirror"`; direct
+  MCP clients default to workspace mode and must opt into mirror for absolute
+  caller paths.
+- Setup page snippets can be filled locally from `#token=...`; the fragment is
+  not sent to the server and is removed from the address bar.
+- `/setup` now shows separate Kimi Code and generic MCP JSON, HTTP API links and
+  numbered setup steps.
+- Audit records use the script SHA-256 and size by default; script bodies are
+  written only with `--audit-script-body`. The audit log rotates by size.
+- CORS is off by default and accepts only explicit origins.
+- Run output streaming is available through REST SSE; MCP still returns output
+  when a call completes.
+- Windows uses a Job Object with `KILL_ON_JOB_CLOSE` so detached descendants are
+  killed after a normal run, not only on timeout/cancel.
+- Graceful shutdown cancels queued and active runs, closes event logs and waits
+  for admission/pins to be released.
+- Artifact lookups/listings prune expired TTL entries; downloads stream with a
+  concurrency limit; artifact list omits `next_cursor` when absent.
+- `has_static_imports` is now a lexer that skips comments, strings, template text
+  and regex literals; dynamic `import()`/`import.meta` are not static.
+- SSE late joiners get `reset` even when resuming from `0` after buffer wrap.
+- CORS/allow-list docs and OpenAPI reflect the actual behavior; unknown request
+  fields are rejected for run/settings JSON.
+
+### Security
+
+- Workspace input/output paths reject absolute paths, `..`, drive/UNC prefixes,
+  backslashes, control characters, Windows device names and symlink escapes.
+- Query-string tokens remain opt-in and cannot widen a token's scope.
+- Run input artifacts are pinned and cannot be deleted or evicted while a run
+  is queued or active.
+- Slow SSE clients are isolated by bounded channels and event buffers; they do
+  not block process output readers.
+
+### Notes
+
+- Live ego lite verification was not repeated as part of this change. Automated
+  tests use a fake `ego-browser` running scripts in Node.
+- `README.md`, `docs/design.md` and `docs/http-api.md` describe the current
+  code; `CHANGELOG.md` intentionally does not claim live ego integration.
 
 ## v0.2.0
 

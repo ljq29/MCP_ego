@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ego-bridge API docs</title>
+  <style>
+    :root { color-scheme: light dark; font-family: ui-sans-serif, system-ui, sans-serif; --line: #8884; --soft: #8881; --accent: #2563eb; }
+    * { box-sizing: border-box; }
+    body { margin: 0; line-height: 1.5; }
+    header { padding: 1rem 1.25rem; border-bottom: 1px solid var(--line); display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; }
+    header h1 { font-size: 1.15rem; margin: 0; }
+    header .grow { flex: 1; }
+    input, textarea, button, select { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 7px; padding: .4rem .55rem; }
+    input[type=password] { min-width: 18rem; }
+    button { cursor: pointer; }
+    button:hover { border-color: var(--accent); color: var(--accent); }
+    main { display: grid; grid-template-columns: minmax(16rem, 22rem) 1fr; min-height: calc(100vh - 4.5rem); }
+    nav { border-right: 1px solid var(--line); padding: .75rem; overflow: auto; }
+    nav h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; opacity: .7; margin: 1rem .35rem .35rem; }
+    nav button { display: flex; gap: .5rem; width: 100%; text-align: left; border: 0; border-radius: 6px; padding: .35rem .4rem; align-items: baseline; }
+    nav button:hover { background: var(--soft); }
+    .method { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .72rem; font-weight: 700; min-width: 3.6rem; }
+    .method.get { color: #0f766e; } .method.post { color: #1d4ed8; } .method.delete { color: #b91c1c; }
+    .path { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .8rem; overflow-wrap: anywhere; }
+    section.detail { padding: 1.25rem 1.5rem 3rem; overflow: auto; }
+    .detail h2 { margin: .2rem 0 .4rem; font-size: 1.35rem; }
+    .detail h3 { margin: 1.4rem 0 .5rem; font-size: 1rem; }
+    .muted { opacity: .7; }
+    .card { border: 1px solid var(--line); border-radius: 10px; padding: 1rem; margin: 1rem 0; }
+    .row { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
+    .stack { display: grid; gap: .6rem; }
+    table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+    th, td { text-align: left; border-bottom: 1px solid var(--line); padding: .35rem .5rem; vertical-align: top; }
+    code, pre { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .85rem; }
+    pre { background: var(--soft); padding: .75rem; border-radius: 8px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+    textarea { width: 100%; min-height: 9rem; resize: vertical; }
+    .pill { border: 1px solid var(--line); border-radius: 999px; padding: .1rem .55rem; font-size: .75rem; }
+    .ok { color: #15803d; } .bad { color: #b91c1c; }
+    .note { border-left: 3px solid var(--accent); padding: .5rem .8rem; background: var(--soft); border-radius: 0 8px 8px 0; }
+    @media (max-width: 820px) { main { grid-template-columns: 1fr; } nav { border-right: 0; border-bottom: 1px solid var(--line); max-height: 15rem; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>ego-bridge API</h1>
+    <span class="pill" id="version">v1</span>
+    <span class="grow"></span>
+    <label class="row">Bearer token <input id="token" type="password" autocomplete="off" placeholder="paste a token (kept in memory only)"></label>
+    <button id="reload" type="button">Reload spec</button>
+  </header>
+  <main>
+    <nav id="nav"><p class="muted" style="padding:.5rem">Loading /openapi.json…</p></nav>
+    <section class="detail" id="detail">
+      <h2>ego-bridge REST API</h2>
+      <p class="muted">Choose an operation on the left. Requests are sent from this page to the bridge that served it; the token is never stored or placed in a URL.</p>
+      <div class="note">
+        <strong>Streaming:</strong> run output is incremental at
+        <code>/v1/runs/{id}/events</code>. Browsers cannot set an Authorization header on
+        <code>EventSource</code>, so use <code>fetch</code> streaming or:
+        <pre id="sse-example"></pre>
+        <code>-H "Last-Event-ID: 42"</code> resumes after a sequence number.
+      </div>
+    </section>
+  </main>
+  <script>
+    "use strict";
+    const nav = document.getElementById("nav");
+    const detail = document.getElementById("detail");
+    const tokenInput = document.getElementById("token");
+    const version = document.getElementById("version");
+    let spec = null;
+    let current = null;
+
+    const el = (tag, props = {}, ...children) => {
+      const node = document.createElement(tag);
+      for (const [key, value] of Object.entries(props)) {
+        if (key === "class") node.className = value;
+        else if (key === "text") node.textContent = value;
+        else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+        else node.setAttribute(key, value);
+      }
+      for (const child of children) {
+        if (child == null) continue;
+        node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+      }
+      return node;
+    };
+
+    function resolve(schema) {
+      if (!schema || typeof schema !== "object") return schema;
+      if (schema.$ref && spec) {
+        const parts = schema.$ref.replace(/^#\//, "").split("/");
+        let node = spec;
+        for (const part of parts) node = node && node[part];
+        return node || schema;
+      }
+      return schema;
+    }
+
+    function sample(schema) {
+      const resolved = resolve(schema);
+      if (!resolved || typeof resolved !== "object") return null;
+      if (resolved.examples && resolved.examples.length) return resolved.examples[0];
+      if (resolved.example !== undefined) return resolved.example;
+      if (resolved.default !== undefined) return resolved.default;
+      if (resolved.enum) return resolved.enum[0];
+      switch (resolved.type) {
+        case "object": {
+          const out = {};
+          for (const [key, value] of Object.entries(resolved.properties || {})) out[key] = sample(value);
+          return out;
+        }
+        case "array": return [sample(resolved.items)];
+        case "integer": return resolved.minimum ?? 0;
+        case "number": return resolved.minimum ?? 0;
+        case "boolean": return false;
+        case "string": return resolved.examples?.[0] ?? "";
+        default: return null;
+      }
+    }
+
+    function schemaSummary(schema) {
+      const resolved = resolve(schema);
+      if (!resolved) return "any";
+      if (resolved.$ref) return resolved.$ref;
+      if (resolved.type === "array") return `array of ${schemaSummary(resolved.items)}`;
+      if (resolved.enum) return resolved.enum.join(" | ");
+      return resolved.type || "object";
+    }
+
+    function operations() {
+      const list = [];
+      for (const [path, item] of Object.entries(spec.paths || {})) {
+        for (const method of ["get", "post", "put", "patch", "delete"]) {
+          const op = item[method];
+          if (op) list.push({ path, method, op, pathItem: item });
+        }
+      }
+      return list;
+    }
+
+    function renderNav() {
+      nav.replaceChildren();
+      const groups = new Map();
+      for (const entry of operations()) {
+        const tag = (entry.op.tags && entry.op.tags[0]) || "other";
+        if (!groups.has(tag)) groups.set(tag, []);
+        groups.get(tag).push(entry);
+      }
+      for (const [tag, entries] of groups) {
+        nav.append(el("h2", { text: tag }));
+        for (const entry of entries) {
+          nav.append(el("button", {
+            type: "button",
+            title: entry.op.summary || "",
+            onclick: () => renderDetail(entry),
+          },
+            el("span", { class: `method ${entry.method}`, text: entry.method.toUpperCase() }),
+            el("span", { class: "path", text: entry.path })
+          ));
+        }
+      }
+    }
+
+    function renderDetail(entry) {
+      current = entry;
+      detail.replaceChildren();
+      const { path, method, op } = entry;
+      detail.append(el("div", { class: "row" },
+        el("span", { class: `method ${method}`, text: method.toUpperCase() }),
+        el("code", { text: path })
+      ));
+      detail.append(el("h2", { text: op.summary || path }));
+      if (op.description) detail.append(el("p", { class: "muted", text: op.description }));
+      if (op.security && op.security.length === 0) {
+        detail.append(el("p", { class: "muted", text: "Authentication: none." }));
+      }
+
+      const parameters = [...(entry.pathItem.parameters || []), ...(op.parameters || [])].map(resolve);
+      if (parameters.length) {
+        detail.append(el("h3", { text: "Parameters" }));
+        const table = el("table");
+        table.append(el("tr", {}, el("th", { text: "Name" }), el("th", { text: "In" }), el("th", { text: "Required" }), el("th", { text: "Schema" }), el("th", { text: "Description" })));
+        for (const param of parameters) {
+          table.append(el("tr", {},
+            el("td", {}, el("code", { text: param.name || "" })),
+            el("td", { text: param.in || "" }),
+            el("td", { text: param.required ? "yes" : "no" }),
+            el("td", { text: schemaSummary(param.schema) }),
+            el("td", { text: param.description || "" })
+          ));
+        }
+        detail.append(table);
+      }
+
+      const jsonBody = op.requestBody?.content?.["application/json"];
+      let bodyText = "";
+      if (jsonBody) {
+        bodyText = JSON.stringify(jsonBody.examples?.[0]?.value ?? sample(jsonBody.schema) ?? {}, null, 2);
+        detail.append(el("h3", { text: "Request body (application/json)" }));
+        detail.append(el("pre", { text: bodyText }));
+      }
+
+      detail.append(el("h3", { text: "Responses" }));
+      const responses = el("table");
+      responses.append(el("tr", {}, el("th", { text: "Status" }), el("th", { text: "Description" })));
+      for (const [code, response] of Object.entries(op.responses || {})) {
+        const resolved = resolve(response);
+        responses.append(el("tr", {},
+          el("td", {}, el("code", { text: code })),
+          el("td", { text: resolved.description || "" })
+        ));
+      }
+      detail.append(responses);
+
+      detail.append(el("h3", { text: "Try it" }));
+      const card = el("div", { class: "card stack" });
+      const pathInput = el("input", { value: path, spellcheck: "false", "aria-label": "Request path" });
+      const queryInputs = el("div", { class: "stack" });
+      for (const param of parameters.filter((p) => p.in === "query")) {
+        const input = el("input", { placeholder: param.name, "aria-label": param.name });
+        input.dataset.name = param.name;
+        queryInputs.append(el("label", { class: "row" }, el("span", { class: "muted", text: param.name }), input));
+      }
+      if (queryInputs.childElementCount) card.append(el("div", {}, el("strong", { text: "Query parameters" }), queryInputs));
+      const bodyArea = el("textarea", { spellcheck: "false", "aria-label": "Request body" });
+      if (bodyText) {
+        bodyArea.value = bodyText;
+        card.append(el("div", {}, el("strong", { text: "Body" }), bodyArea));
+      }
+      const send = el("button", { type: "button", text: "Send" });
+      const status = el("div", { class: "muted" });
+      const output = el("pre", { text: "" });
+      card.append(pathInput, el("div", { class: "row" }, send, status), output);
+      detail.append(card);
+
+      send.addEventListener("click", async () => {
+        status.className = "muted";
+        status.textContent = "Sending…";
+        output.textContent = "";
+        try {
+          const url = new URL(pathInput.value.trim(), window.location.origin);
+          for (const input of queryInputs.querySelectorAll("input")) {
+            if (input.value !== "") url.searchParams.set(input.dataset.name, input.value);
+          }
+          const headers = {};
+          const token = tokenInput.value.trim();
+          if (token) headers.authorization = `Bearer ${token}`;
+          const options = { method: method.toUpperCase(), headers };
+          if (bodyText) {
+            headers["content-type"] = "application/json";
+            options.body = bodyArea.value;
+          }
+          const response = await fetch(url, options);
+          status.textContent = `HTTP ${response.status} ${response.statusText}`;
+          status.className = response.ok ? "ok" : "bad";
+          const text = await response.text();
+          const type = response.headers.get("content-type") || "";
+          output.textContent = type.includes("json") && text ? JSON.stringify(JSON.parse(text), null, 2) : text;
+          const id = response.headers.get("x-request-id");
+          if (id) output.textContent = `x-request-id: ${id}\n` + output.textContent;
+        } catch (error) {
+          status.className = "bad";
+          status.textContent = `Request failed: ${error.message}`;
+        }
+      });
+    }
+
+    async function load() {
+      nav.replaceChildren(el("p", { class: "muted", text: "Loading /openapi.json…" }));
+      try {
+        const response = await fetch("/openapi.json", { cache: "no-store" });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        spec = await response.json();
+        version.textContent = `OpenAPI ${spec.openapi}`;
+        renderNav();
+        const first = operations()[0];
+        if (first) renderDetail(first);
+      } catch (error) {
+        nav.replaceChildren(el("p", { class: "bad", text: `Could not load /openapi.json: ${error.message}` }));
+      }
+    }
+
+    const sseExample = document.getElementById("sse-example");
+    if (sseExample) {
+      sseExample.textContent =
+        `curl -N -H "Authorization: Bearer $EGO_BRIDGE_TOKEN" ${window.location.origin}/v1/runs/<id>/events`;
+    }
+
+    document.getElementById("reload").addEventListener("click", load);
+    load();
+  </script>
+</body>
+</html>

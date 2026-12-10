@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_LISTEN: &str = "0.0.0.0:8787";
+pub const DEFAULT_LISTEN: &str = "127.0.0.1:8787";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HostSettings {
     #[serde(default = "default_listen")]
     pub listen: SocketAddr,
@@ -24,7 +25,7 @@ impl Default for HostSettings {
 }
 
 fn default_listen() -> SocketAddr {
-    SocketAddr::from((Ipv4Addr::UNSPECIFIED, 8787))
+    SocketAddr::from((Ipv4Addr::LOCALHOST, 8787))
 }
 
 pub const HOME_ENV: &str = "EGO_BRIDGE_HOME";
@@ -191,12 +192,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn listen_defaults_to_all_interfaces_and_round_trips() -> io::Result<()> {
+    fn listen_defaults_to_loopback_and_round_trips() -> io::Result<()> {
         let temp = tempfile::tempdir()?;
         assert_eq!(
             load_settings(temp.path())?.listen.to_string(),
             DEFAULT_LISTEN
         );
+        assert_eq!(DEFAULT_LISTEN, "127.0.0.1:8787");
 
         let settings = HostSettings {
             listen: SocketAddr::from(([10, 1, 1, 6], 8787)),
