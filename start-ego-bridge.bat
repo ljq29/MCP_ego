@@ -78,22 +78,58 @@ powershell -NoProfile -Command "try { $r=Invoke-WebRequest -UseBasicParsing -Uri
 if not errorlevel 1 goto :already_running
 
 set "AGENT_TOKEN=start-bat-agent"
+set "BRIDGE_HOME=%EGO_BRIDGE_HOME%"
+if not defined BRIDGE_HOME set "BRIDGE_HOME=%USERPROFILE%\.config\ego-bridge"
+set "TOKEN_FILE=%BRIDGE_HOME%\start-bat-agent.token.dpapi"
 set "TOKEN="
 set "CREATED="
-set "EXISTING="
-if defined ROTATE goto :create_agent_token
+set "RECOVERED="
+if defined ROTATE goto :rotate_before_start
 
+if exist "%TOKEN_FILE%" call :load_agent_token
+if defined TOKEN goto :token_ready
+
+rem No readable DPAPI copy. If the name still exists, its plaintext is gone.
 set "EXISTING="
 for /f "usebackq tokens=1" %%N in (`cmd /c ""%EXE%" token list"`) do if "%%N"=="%AGENT_TOKEN%" set "EXISTING=1"
-if defined EXISTING goto :token_ready
+if defined EXISTING (
+  "%EXE%" token revoke "%AGENT_TOKEN%" >nul 2>&1
+  set "RECOVERED=1"
+)
+call :create_agent_token
+goto :token_ready
+
+:rotate_before_start
+call :rotate_agent_token
+goto :token_ready
 
 :create_agent_token
-if defined ROTATE "%EXE%" token revoke "%AGENT_TOKEN%" >nul 2>&1
 set "TOKEN="
 for /f "usebackq delims=" %%T in (`cmd /c ""%EXE%" token add "%AGENT_TOKEN%" --scope execute"`) do set "TOKEN=%%T"
 if not defined TOKEN goto :token_failed
 if not "%TOKEN:~0,4%"=="egb_" goto :token_failed
 set "CREATED=1"
+set "EGB_TOKEN_TEXT=%TOKEN%"
+set "EGB_TOKEN_FILE=%TOKEN_FILE%"
+powershell -NoProfile -Command "$env:PSModulePath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'; $ErrorActionPreference='Stop'; try { $s = ConvertTo-SecureString -AsPlainText -Force -String $env:EGB_TOKEN_TEXT; ConvertFrom-SecureString -SecureString $s | Set-Content -LiteralPath $env:EGB_TOKEN_FILE -Encoding ascii } catch { exit 1 }"
+if errorlevel 1 goto :token_save_failed
+set "EGB_TOKEN_TEXT="
+goto :eof
+
+:load_agent_token
+set "TOKEN="
+set "EGB_TOKEN_FILE=%TOKEN_FILE%"
+for /f "usebackq delims=" %%T in (`powershell -NoProfile -Command "$env:PSModulePath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'; $ErrorActionPreference='Stop'; try { $c = Get-Content -Raw -LiteralPath $env:EGB_TOKEN_FILE; $s = ConvertTo-SecureString -String $c.Trim(); $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s); try { [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) } } catch { exit 1 }"`) do set "TOKEN=%%T"
+if not defined TOKEN goto :eof
+if not "%TOKEN:~0,4%"=="egb_" set "TOKEN="
+goto :eof
+
+:rotate_agent_token
+set "RECOVERED="
+"%EXE%" token revoke "%AGENT_TOKEN%" >nul 2>&1
+del /q "%TOKEN_FILE%" >nul 2>&1
+call :create_agent_token
+goto :eof
 
 :token_ready
 echo Starting ego-bridge on %LISTEN% ...
@@ -111,6 +147,21 @@ set "EGB_SERVER_PID=%SERVER_PID%"
 powershell -NoProfile -Command "$u=$env:EGB_HEALTH; for($i=0;$i -lt 80;$i++){ if (-not (Get-Process -Id $env:EGB_SERVER_PID -ErrorAction SilentlyContinue)) { exit 2 }; try { $r=Invoke-WebRequest -UseBasicParsing -Uri $u -TimeoutSec 2; if($r.StatusCode -eq 200){ exit 0 } } catch {}; Start-Sleep -Milliseconds 250 }; exit 1"
 if errorlevel 2 goto :early_exit
 if errorlevel 1 goto :health_failed
+
+call :verify_token
+if "%VERIFY%"=="HTTP 401" goto :token_rejected
+if "%VERIFY%"=="HTTP 403" goto :token_rejected
+if "%VERIFY%"=="OK" goto :token_verified
+echo WARNING: could not verify the MCP token (%VERIFY%); keeping it.
+goto :token_verified
+
+:token_rejected
+echo WARNING: the saved MCP token was rejected (%VERIFY%); generating a new one.
+call :rotate_agent_token
+call :verify_token
+if "%VERIFY%"=="OK" goto :token_verified
+echo WARNING: the new MCP token could not be verified (%VERIFY%); using it anyway.
+:token_verified
 
 echo.
 echo ego-bridge is running.
@@ -163,21 +214,27 @@ for /f "usebackq tokens=1,* delims=|" %%A in (`powershell -NoProfile -Command "$
 if not defined NET_ANY echo   WARNING: could not enumerate IPv4 network interfaces; only the local URLs above are shown.
 :urls_finished
 echo.
+echo MCP token ^(execute^):
+echo   %TOKEN%
+echo   Keep this console private: anyone who can read this token can run
+echo   commands on this PC. --new-token revokes and replaces it.
+echo.
+if defined RECOVERED goto :recovered_message
 if defined CREATED goto :created_message
-echo The "start-bat-agent" token already exists. This launcher cannot recover
-echo its plaintext. Use the token already saved in your MCP config, or run:
-echo   start-ego-bridge.bat --new-token
-echo to revoke and recreate it ^(existing MCP configs will need the new JSON^).
+echo The token above was loaded from the DPAPI file and remains valid for
+echo future restarts. Use --new-token to rotate it.
+goto :message_done
+:recovered_message
+echo An existing "start-bat-agent" token had no DPAPI copy, so a new token was
+echo generated and saved. Update MCP configurations that still use the old one.
 goto :message_done
 :created_message
-echo A new "start-bat-agent" execute token was created for MCP.
-echo The browser URL carries it only in the fragment ^(#token=...^); the page
-echo removes it from the address bar and never sends it to the server.
-echo Copy the MCP JSON now; the token remains valid for future restarts.
+echo A new "start-bat-agent" execute token was created and saved with Windows
+echo DPAPI for this user. It will be printed again on the next start.
 :message_done
 echo.
 echo Next steps:
-echo   1. Open the Setup page. If no token was filled, paste the token you saved.
+echo   1. Open the Setup page; the token above is filled from the URL fragment.
 echo   2. Copy the Kimi Code JSON or the generic MCP JSON.
 echo   3. Add the "ego-bridge" entry under "mcpServers" in your agent's MCP config.
 echo   4. Reload the agent so it picks up the new MCP server.
@@ -194,7 +251,7 @@ start "" "%BASE%/setup#token=%TOKEN%"
 goto :open_done
 :no_browser
 echo EGO_BRIDGE_NO_BROWSER is set; open the Setup URL above manually.
-if defined CREATED echo No browser was opened; use --new-token without EGO_BRIDGE_NO_BROWSER if you need the token fragment.
+echo The token is printed above, so it is available without a browser.
 :open_done
 
 :running
@@ -208,6 +265,15 @@ echo.
 echo Server stopped. The "start-bat-agent" token remains valid for saved MCP configs.
 endlocal
 exit /b 0
+
+:verify_token
+set "VERIFY="
+set "EGB_CAP_URL=%BASE%/v1/capabilities"
+set "EGB_TOKEN_TEXT=%TOKEN%"
+for /f "usebackq delims=" %%V in (`powershell -NoProfile -Command "$ProgressPreference='SilentlyContinue'; $ErrorActionPreference='Stop'; try { $r = Invoke-WebRequest -UseBasicParsing -Uri $env:EGB_CAP_URL -Headers @{ Authorization = 'Bearer ' + $env:EGB_TOKEN_TEXT } -TimeoutSec 5; if ($r.StatusCode -eq 200) { 'OK' } else { 'HTTP ' + [int]$r.StatusCode } } catch { $resp = $_.Exception.Response; if ($resp -ne $null) { 'HTTP ' + [int]$resp.StatusCode } else { 'ERROR' } }"`) do set "VERIFY=%%V"
+set "EGB_TOKEN_TEXT="
+if not defined VERIFY set "VERIFY=ERROR"
+goto :eof
 
 :candidate
 set "NET_ANY=1"
@@ -233,10 +299,10 @@ goto :eof
 
 :usage
 echo Usage: start-ego-bridge.bat [--new-token^|--rotate]
-echo   --new-token  revoke and recreate the start-bat-agent token
+echo   --new-token  revoke and replace the saved start-bat-agent token
 pause
 endlocal
-exit /b 1
+exit 1
 
 :elevated
 echo ERROR: This script must run from a normal, non-elevated Windows terminal.
@@ -244,7 +310,7 @@ echo ego lite rejects an elevated ego-browser, including one launched by an elev
 echo Open a normal terminal and run start-ego-bridge.bat again.
 pause
 endlocal
-exit /b 1
+exit 1
 
 :no_cargo
 echo ERROR: ego-bridge.exe was not found and cargo.exe is not available.
@@ -253,49 +319,61 @@ echo   cargo build --release --locked
 echo or install a release binary and put ego-bridge.exe on PATH.
 pause
 endlocal
-exit /b 1
+exit 1
 
 :build_failed
 echo ERROR: cargo build --release --locked failed. Fix the build error and retry.
 pause
 endlocal
-exit /b 1
+exit 1
 
 :token_failed
 echo ERROR: could not create the start-bat-agent execute token.
 echo Check that EGO_BRIDGE_HOME points to a writable directory and tokens.json is valid.
 pause
 endlocal
-exit /b 1
+exit 1
+
+:token_save_failed
+echo ERROR: could not save the start-bat-agent token with Windows DPAPI.
+if defined CREATED "%EXE%" token revoke "%AGENT_TOKEN%" >nul 2>&1
+if defined CREATED del /q "%TOKEN_FILE%" >nul 2>&1
+echo Check that EGO_BRIDGE_HOME points to a writable directory, then retry.
+pause
+endlocal
+exit 1
 
 :start_failed
 echo ERROR: could not start ego-bridge serve.
 if defined CREATED "%EXE%" token revoke "%AGENT_TOKEN%" >nul 2>&1
+if defined CREATED del /q "%TOKEN_FILE%" >nul 2>&1
 echo Check the server output above, the listen address, and the ego-browser path.
 pause
 endlocal
-exit /b 1
+exit 1
 
 :early_exit
 echo ERROR: the server process exited before answering %HEALTH%.
 if defined CREATED "%EXE%" token revoke "%AGENT_TOKEN%" >nul 2>&1
+if defined CREATED del /q "%TOKEN_FILE%" >nul 2>&1
 echo See the server output above for the reason.
 pause
 endlocal
-exit /b 1
+exit 1
 
 :health_failed
 echo ERROR: the server did not answer %HEALTH% within 20 seconds.
 if defined SERVER_PID taskkill /PID %SERVER_PID% /T /F >nul 2>&1
 if defined CREATED "%EXE%" token revoke "%AGENT_TOKEN%" >nul 2>&1
+if defined CREATED del /q "%TOKEN_FILE%" >nul 2>&1
 echo See the server output above for the reason.
 pause
 endlocal
-exit /b 1
+exit 1
 
 :already_running
 echo ERROR: something is already answering %HEALTH%.
 echo Stop that server, or set EGO_BRIDGE_LISTEN to another port, then retry.
 pause
 endlocal
-exit /b 1
+exit 1

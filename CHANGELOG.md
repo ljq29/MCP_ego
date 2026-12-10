@@ -26,13 +26,14 @@
   `/docs`.
 - **Windows launcher** `start-ego-bridge.bat`: non-elevated check, release
   binary discovery/build fallback, `EGO_BRIDGE_LISTEN`/`settings.json`
-  resolution, persistent `start-bat-agent` execute token, first-run/`--new-token`
-  Setup fragment, `/healthz` wait, Setup/docs/MCP URLs and numbered connection
-  steps. For a `0.0.0.0` bind it also lists active, Preferred, non-loopback
-  IPv4 addresses by interface as candidate network URLs, with local
-  `127.0.0.1` URLs for this PC and an explicit firewall/routing warning. It
-  never creates an admin token by default and does not revoke the agent token
-  on normal exit.
+  resolution, persistent `start-bat-agent` execute token encrypted with
+  CurrentUser DPAPI and printed on every start, `/setup#token=...` auto-fill,
+  `/healthz` wait, `/v1/capabilities` token verification with 401/403-only
+  rotation, Setup/docs/MCP URLs and numbered connection steps. For a `0.0.0.0`
+  bind it also lists active, Preferred, non-loopback IPv4 addresses by
+  interface as candidate network URLs, with local `127.0.0.1` URLs for this PC
+  and an explicit firewall/routing warning. It never creates an admin token by
+  default and does not revoke the agent token on normal exit.
 - **Documentation**: `docs/http-api.md`, plus updated README, design notes and
   Setup page guidance for Kimi Code and generic MCP JSON.
 - **Windows CI and release target** (`x86_64-pc-windows-msvc`).
@@ -45,6 +46,13 @@
   networks you trust and keep a firewall, private network, or tunnel in front
   of it. Pass `--listen 127.0.0.1:8787` for a loopback-only listener. Binding
   an address does not change firewall rules.
+- `start-ego-bridge.bat` saves the launcher token with Windows CurrentUser
+  DPAPI (`start-bat-agent.token.dpapi` under the bridge home) and prints it on
+  every start, so the same token survives restarts. After `/healthz` it checks
+  `GET /v1/capabilities`; only 401/403 revokes and recreates the fixed
+  `start-bat-agent` name. Network errors and 5xx never rotate. A name-only
+  token from an older launcher is rotated once and needs updating in existing
+  MCP configurations.
 - The bundled `ego-browser` client explicitly selects `mode: "mirror"`; direct
   MCP clients default to workspace mode and must opt into mirror for absolute
   caller paths.
@@ -71,6 +79,10 @@
 
 ### Security
 
+- The Windows launcher prints the `start-bat-agent` execute token in the
+  console. The DPAPI file is bound to the current Windows user and machine,
+  but console scrollback and session logs are not protected; treat them as
+  credentials and rotate with `--new-token` if they were shared.
 - The default bind is all IPv4 interfaces. The Setup page shows a network
   exposure warning for any non-loopback configured listen address, and the
   Windows launcher labels enumerated addresses as candidates rather than

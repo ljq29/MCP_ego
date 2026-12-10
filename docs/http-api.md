@@ -475,19 +475,27 @@ these headers rather than append untrusted client values.
 effect on the next restart; rebinding is not live. Port 0 is rejected.
 
 The Windows launcher creates a persistent `start-bat-agent` **execute** token
-only when that name is absent. On the first run (or `--new-token`) it opens
-`/setup#token=...`; the fragment is used locally and removed from the address
-bar. Later runs cannot recover the token plaintext, so they open the plain
-Setup page and point to the token already saved in the agent's MCP config.
-Normal exit does **not** revoke the token, so saved MCP configurations keep
-working. `--new-token` revokes and recreates that fixed name only; the launcher
-does not create an admin token, and only its hash is stored in `tokens.json`.
+when that name is absent. It encrypts the plaintext with CurrentUser DPAPI into
+`start-bat-agent.token.dpapi` under the bridge home and prints it on every start
+as `MCP token (execute):`; `tokens.json` keeps only the hash and no admin token
+is created. It opens `/setup#token=...` every time; the fragment is used
+locally and removed from the address bar. After `/healthz` it verifies the
+token with `GET /v1/capabilities`: only an explicit 401/403 revokes and
+recreates the fixed name and rewrites the DPAPI file, while network errors and
+5xx never rotate it. If the name exists without a DPAPI file (an older
+launcher), it revokes that one name, creates and saves a replacement, and tells
+the user to update old MCP configurations. Normal exit does **not** revoke the
+token, `--new-token` revokes and recreates that fixed name only, and a startup
+failure deletes the ciphertext of a token this run created.
 It uses `EGO_BRIDGE_LISTEN` when set, otherwise the same `settings.json` as
-`serve`, and supports `EGO_BRIDGE_NO_BROWSER=1` for automation. For a `0.0.0.0`
-bind it prints the local `127.0.0.1` Setup/MCP URLs and candidate URLs for the
-PC's active non-loopback IPv4 addresses, grouped by interface. Candidate
-reachability depends on firewall and routing, and a remote agent must not use
-`127.0.0.1` to reach this PC.
+`serve`, and supports `EGO_BRIDGE_NO_BROWSER=1` for automation; the token is
+still printed without a browser. For a `0.0.0.0` bind it prints the local
+`127.0.0.1` Setup/MCP URLs and candidate URLs for the PC's active non-loopback
+IPv4 addresses, grouped by interface. Candidate reachability depends on
+firewall and routing, and a remote agent must not use `127.0.0.1` to reach this
+PC. Printing the token makes the console and its scrollback a credential
+surface; the DPAPI file is readable only by the same Windows user on the same
+machine.
 
 ## Examples
 

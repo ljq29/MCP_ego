@@ -50,15 +50,20 @@ The script:
    check and printed URLs; it does not pass a `--listen` override. The health
    check, browser launch and "This PC" URLs always use `127.0.0.1` when the
    bind is `0.0.0.0`.
-5. Creates a persistent `start-bat-agent` token with **execute** scope only
-   when that name does not already exist. It never creates an admin token by
-   default, never prints the token, and writes no token file; the server stores
-   only its hash.
-6. On the first run (or after `--new-token`) it opens
-   `…/setup#token=...`. The fragment is read only by the page and removed from
-   the address bar. On later runs it cannot recover the plaintext, so it opens
-   the plain Setup page and tells you to use the token already saved in your
-   MCP config, or to run `start-ego-bridge.bat --new-token` to rotate.
+5. Creates a persistent `start-bat-agent` token with **execute** scope when that
+   name does not exist. The plaintext is encrypted with Windows DPAPI for the
+   current user and saved as `start-bat-agent.token.dpapi` in the bridge home
+   (`%USERPROFILE%\.config\ego-bridge`, or `EGO_BRIDGE_HOME`). It never creates
+   an admin token, and only the token hash is stored in `tokens.json`.
+6. On every start it decrypts the DPAPI file and prints the current token as
+   `MCP token (execute):`, then opens `…/setup#token=...`. The fragment is read
+   only by the page and removed from the address bar. After the health check it
+   calls `GET /v1/capabilities` with the token: only an explicit 401/403
+   revokes and recreates the fixed `start-bat-agent` token and rewrites the
+   DPAPI file. Network errors and 5xx responses never rotate it. If a token
+   with that name exists but no DPAPI file does (an older launcher), it revokes
+   that single name, creates and saves a new token, and tells you to update old
+   MCP configurations.
 7. Prints the bind address, the Setup/docs/MCP/OpenAPI URLs for this PC, and
    these numbered steps: open Setup → copy the Kimi Code or generic MCP JSON →
    add it to the agent's MCP configuration → reload the agent. When the bind is
@@ -72,8 +77,13 @@ The script:
    console process after its short close timeout, so treat window close as a
    best-effort/hard stop. No normal-exit revoke happens, so saved MCP configurations keep
    working. `EGO_BRIDGE_NO_BROWSER=1` suppresses the browser launch for
-   automation; on a first run without a browser, use `--new-token` without that
-   variable if you need the fragment.
+   automation; the token is still printed in the console, so it is available
+   without a browser.
+
+> **Token exposure:** the launcher prints the execute token on every start, and
+> the token is equivalent to command execution as your user. Anyone who can
+> read this console, its scrollback, or a saved session log can run commands on
+> this PC. Use `--new-token` if the console was captured or shared.
 
 > **Network exposure:** the default `0.0.0.0:8787` binds every IPv4 interface.
 > A token is equivalent to command execution on this PC, so any network that can
@@ -225,6 +235,9 @@ Security defaults and boundaries:
   your user. Treat tokens like SSH keys. The default binds all IPv4 interfaces,
   so only run it on networks you trust and keep a firewall or tailnet ACL in
   front of it.
+- `start-ego-bridge.bat` saves the launcher token with CurrentUser DPAPI and
+  prints it on every start. The encrypted file is only readable by the same
+  Windows user on the same machine; the console output is not protected.
 
 ## Host setup (macOS, LaunchAgent)
 

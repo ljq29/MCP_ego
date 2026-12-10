@@ -262,13 +262,21 @@ script bodies are not logged unless script-body audit is explicitly enabled.
    `127.0.0.1`, `::` on `::1`, and a specific address is used as-is. It does
    not pass a `--listen` override.
 4. Creates a persistent `start-bat-agent` **execute** token only when that name
-   is absent. It never creates an admin token, does not print the token, and
-   stores no plaintext. On first run or `--new-token` it opens
-   `/setup#token=...`; later runs open the plain Setup page and tell the user to
-   use the token already saved in their MCP config or run `--new-token`.
-5. Starts the server in the same console, waits for `/healthz`, and prints the
-   bind address plus the Setup/docs/MCP/OpenAPI URLs for this PC. For a
-   `0.0.0.0` bind it also enumerates active, `Preferred`, non-loopback,
+   is absent. The plaintext is encrypted with Windows DPAPI for the current
+   user (`ConvertTo-SecureString`/`ConvertFrom-SecureString`) into
+   `start-bat-agent.token.dpapi` in the bridge home and printed on every start;
+   `tokens.json` still keeps only the hash. It never creates an admin token.
+   On every start it opens `/setup#token=...`.
+5. Starts the server in the same console and waits for `/healthz`. It then
+   calls `GET /v1/capabilities` with the token: only an explicit 401/403
+   revokes and recreates the fixed name and rewrites the DPAPI file; network
+   errors and 5xx never rotate. If the name exists without a DPAPI file (an
+   older launcher), it revokes that one name, creates and saves a new token,
+   and tells the user to update old MCP configurations. `--new-token` also
+   rewrites the DPAPI file; a startup failure that revokes a token created by
+   this run deletes its ciphertext too.
+6. Prints the bind address plus the Setup/docs/MCP/OpenAPI URLs for this PC. For
+   a `0.0.0.0` bind it also enumerates active, `Preferred`, non-loopback,
    non-`169.254/16` IPv4 addresses via `Get-NetAdapter`/`Get-NetIPAddress`,
    groups them by `InterfaceAlias`, removes duplicate addresses, and prints a
    Setup and `/mcp` URL for each as a **candidate**. Enumeration is read-only,
@@ -276,8 +284,8 @@ script bodies are not logged unless script-body audit is explicitly enabled.
    startup. A specific bind prints only that address. The output warns that
    reachability depends on the firewall/routing and that a remote agent cannot
    use `127.0.0.1` to reach this PC. `EGO_BRIDGE_NO_BROWSER=1` suppresses the
-   browser launch for automation.
-6. Stays in the foreground. Ctrl+C is the reliable graceful stop. Windows
+   browser launch for automation; the token is still printed.
+7. Stays in the foreground. Ctrl+C is the reliable graceful stop. Windows
    `ctrl_close`/system-shutdown events also start graceful cleanup, but Windows
    may terminate a console process after its short close timeout, so closing
    the window is a best-effort graceful/hard stop. Normal exit does not revoke
@@ -286,6 +294,11 @@ script bodies are not logged unless script-body audit is explicitly enabled.
 
 The page removes the fragment from the address bar; the server stores only the
 hash. `--new-token` revokes and recreates only the fixed launcher name.
+
+Printing the token is an explicit trade-off requested by the operator: the
+console and its scrollback are a credential surface, while the DPAPI file is
+bound to the Windows user and machine. Reading the console is equivalent to
+holding the execute token.
 
 ## Testing and live verification
 
