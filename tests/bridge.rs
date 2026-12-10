@@ -648,6 +648,9 @@ async fn setup_page_shows_url_json_and_only_opt_in_query_tokens() -> TestResult 
     assert!(body.contains("Authorization"));
     assert!(body.contains("&lt;TOKEN&gt;"));
     assert!(!body.contains("Query-token URL"));
+    assert!(body.contains("value=\"0.0.0.0:8787\""));
+    assert!(body.contains("Network exposure"));
+    assert!(body.contains("binds all interfaces"));
 
     let readonly = add_token(&closed, "readonly", Scope::ReadOnly)?;
     let body = http()
@@ -666,6 +669,56 @@ async fn setup_page_shows_url_json_and_only_opt_in_query_tokens() -> TestResult 
     assert!(body.contains("Query-token URL (opt-in)"));
     assert!(body.contains(&open.token));
     assert!(body.contains("?token="));
+    Ok(())
+}
+
+#[test]
+fn default_listen_is_consistent_across_code_launcher_and_docs() -> TestResult {
+    assert_eq!(ego_bridge::config::DEFAULT_LISTEN, "0.0.0.0:8787");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+
+    let bat = std::fs::read_to_string(root.join("start-ego-bridge.bat"))?;
+    assert!(
+        bat.contains("set \"LISTEN=0.0.0.0:8787\""),
+        "the launcher must default to all IPv4 interfaces"
+    );
+    assert!(
+        bat.contains("set \"BASE=http://127.0.0.1:8787\""),
+        "the launcher's local fallback URL must stay on loopback"
+    );
+    assert!(
+        !bat.contains("LISTEN=127.0.0.1:8787"),
+        "the launcher must not keep the old loopback default"
+    );
+
+    for file in [
+        "README.md",
+        "CHANGELOG.md",
+        "docs/http-api.md",
+        "docs/design.md",
+    ] {
+        let text = std::fs::read_to_string(root.join(file))?;
+        assert!(
+            text.contains("0.0.0.0:8787"),
+            "{file} must document the 0.0.0.0:8787 default"
+        );
+    }
+    let openapi = std::fs::read_to_string(root.join("src/openapi.json"))?;
+    assert!(openapi.contains("\"0.0.0.0:8787\""));
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ego-bridge"))
+        .args(["serve", "--help"])
+        .output()?;
+    assert!(output.status.success());
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        help.contains("0.0.0.0:8787"),
+        "serve --help must state the default bind"
+    );
+    assert!(
+        help.contains("127.0.0.1:8787"),
+        "serve --help must explain how to keep the listener on loopback"
+    );
     Ok(())
 }
 

@@ -28,8 +28,11 @@
   binary discovery/build fallback, `EGO_BRIDGE_LISTEN`/`settings.json`
   resolution, persistent `start-bat-agent` execute token, first-run/`--new-token`
   Setup fragment, `/healthz` wait, Setup/docs/MCP URLs and numbered connection
-  steps. It never creates an admin token by default and does not revoke the
-  agent token on normal exit.
+  steps. For a `0.0.0.0` bind it also lists active, Preferred, non-loopback
+  IPv4 addresses by interface as candidate network URLs, with local
+  `127.0.0.1` URLs for this PC and an explicit firewall/routing warning. It
+  never creates an admin token by default and does not revoke the agent token
+  on normal exit.
 - **Documentation**: `docs/http-api.md`, plus updated README, design notes and
   Setup page guidance for Kimi Code and generic MCP JSON.
 - **Windows CI and release target** (`x86_64-pc-windows-msvc`).
@@ -37,9 +40,11 @@
 
 ### Changed
 
-- The default listen address is now **`127.0.0.1:8787`** instead of
-  `0.0.0.0:8787`. Expose the loopback listener with a tunnel or pass a
-  non-loopback `--listen` explicitly.
+- The default listen address is **`0.0.0.0:8787`** (all IPv4 interfaces). A
+  token grants command execution on the host, so only use the default on
+  networks you trust and keep a firewall, private network, or tunnel in front
+  of it. Pass `--listen 127.0.0.1:8787` for a loopback-only listener. Binding
+  an address does not change firewall rules.
 - The bundled `ego-browser` client explicitly selects `mode: "mirror"`; direct
   MCP clients default to workspace mode and must opt into mirror for absolute
   caller paths.
@@ -66,6 +71,11 @@
 
 ### Security
 
+- The default bind is all IPv4 interfaces. The Setup page shows a network
+  exposure warning for any non-loopback configured listen address, and the
+  Windows launcher labels enumerated addresses as candidates rather than
+  guarantees; firewall/network-profile/tunnel configuration remains the
+  operator's responsibility.
 - Workspace input/output paths reject absolute paths, `..`, drive/UNC prefixes,
   backslashes, control characters, Windows device names and symlink escapes.
 - Query-string tokens remain opt-in and cannot widen a token's scope.

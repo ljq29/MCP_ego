@@ -102,6 +102,8 @@ const SETUP_TEMPLATE: &str = r#"<!doctype html>
   <h1>ego-bridge setup</h1>
   <p>One host exposes an authenticated MCP endpoint and a versioned REST API. Both use the same runs, limits and artifacts. The MCP endpoint keeps the drop-in <code>ego-browser</code> client working; the REST API defaults to isolated workspace runs. See <a href="/docs">/docs</a> for the interactive API reference.</p>
 
+  __EXPOSURE_NOTICE__
+
   __SCOPE_NOTICE__
 
   <section class="card">
@@ -149,14 +151,14 @@ const SETUP_TEMPLATE: &str = r#"<!doctype html>
 
   <section class="card">
     <h2>5. Host settings</h2>
-    <p>Listen address for the next server start. A CLI <code>--listen</code> value still overrides this file. The default is loopback-only.</p>
+    <p>Listen address for the next server start. A CLI <code>--listen</code> value still overrides this file. The default is <code>0.0.0.0:8787</code>, which binds every IPv4 interface; use <code>127.0.0.1:8787</code> to keep it loopback-only.</p>
     <div class="row">
       <label for="listen">Listen</label>
       <input id="listen" value="__CONFIGURED_LISTEN__" spellcheck="false">
       <button id="save-listen" type="button">Save</button>
       <span id="settings-status" class="muted"></span>
     </div>
-    <p class="muted">Restart the bridge after saving. Binding a non-loopback address exposes every matching interface; use a firewall, private network, or tunnel. Changing settings requires an <code>admin</code> token.</p>
+    <p class="muted">Restart the bridge after saving. Binding a non-loopback address exposes every matching interface; a token is equivalent to command execution on this host, and firewall, network-profile, or tunnel rules are your responsibility. Saving requires an <code>admin</code> token.</p>
   </section>
 
   __QUERY_SECTION__
@@ -290,6 +292,19 @@ async fn setup_page(State(state): State<AppState>, request: Request) -> Response
     let configured_listen = config::load_settings(&state.auth.home)
         .unwrap_or_default()
         .listen;
+    let exposure_notice = if configured_listen.ip().is_loopback() {
+        String::new()
+    } else if configured_listen.ip().is_unspecified() {
+        format!(
+            r#"<section class="card warn"><h2>Network exposure</h2><p>The saved listen address is <code>{}</code>, used on the next server start: it binds all interfaces. Any network that can route to this PC may try to connect, and a token is equivalent to command execution as this user. Restrict access with a firewall, a trusted private network, or a tunnel; a bound address is not automatically reachable or safe.</p></section>"#,
+            html_escape(&configured_listen.to_string())
+        )
+    } else {
+        format!(
+            r#"<section class="card warn"><h2>Network exposure</h2><p>The saved listen address is <code>{}</code>, used on the next server start. It is not loopback, so other machines on that network may try to connect, and a token is equivalent to command execution as this user. Restrict access with a firewall, a trusted private network, or a tunnel; a bound address is not automatically reachable or safe.</p></section>"#,
+            html_escape(&configured_listen.to_string())
+        )
+    };
     let (kimi_json, generic_json, query_json) =
         setup_json(&endpoint, token.as_deref(), state.auth.allow_query_token);
     let is_admin = principal
@@ -335,6 +350,7 @@ async fn setup_page(State(state): State<AppState>, request: Request) -> Response
         .unwrap_or_else(|_| "\"\"".to_owned())
         .replace('<', "\\u003c");
     let html = SETUP_TEMPLATE
+        .replace("__EXPOSURE_NOTICE__", &exposure_notice)
         .replace("__SCOPE_NOTICE__", &scope_notice)
         .replace("__ENDPOINT__", &html_escape(&endpoint))
         .replace("__TOKEN_STATUS__", &html_escape(token_status))

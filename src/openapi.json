@@ -943,9 +943,9 @@
           "listen": {
             "type": "string",
             "examples": [
-              "127.0.0.1:8787"
+              "0.0.0.0:8787"
             ],
-            "description": "Address for the next server start. A CLI `--listen` overrides this file. Port 0 is rejected."
+            "description": "Address for the next server start. A CLI `--listen` overrides this file. The default `0.0.0.0:8787` binds every IPv4 interface; pass `127.0.0.1:8787` for loopback only. Port 0 is rejected."
           }
         },
         "additionalProperties": false

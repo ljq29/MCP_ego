@@ -55,9 +55,11 @@ enum Commands {
 
 #[derive(Debug, Clone, clap::Args)]
 struct ServeArgs {
-    /// Address to listen on. Defaults to settings.json, or 127.0.0.1:8787.
-    /// Keep it on loopback and expose it with a tunnel when remote access is
-    /// not already protected by a trusted private network.
+    /// Address to listen on. Defaults to settings.json, or 0.0.0.0:8787.
+    /// 0.0.0.0 binds every IPv4 interface: a token is equivalent to command
+    /// execution on this host, so only expose it on networks you trust and
+    /// restrict access with a firewall, private network, or tunnel. Pass
+    /// 127.0.0.1:8787 to keep it on loopback.
     #[arg(long, env = "EGO_BRIDGE_LISTEN")]
     listen: Option<SocketAddr>,
     /// The host's ego-browser. Default: PATH, then the ego lite per-user CLI.

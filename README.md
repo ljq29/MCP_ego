@@ -46,8 +46,10 @@ The script:
 3. If neither exists, runs `cargo build --release --locked` when Cargo is
    available, otherwise exits with a clear error.
 4. Uses `EGO_BRIDGE_LISTEN` when set. Otherwise it reads the same
-   `settings.json` as `serve` (falling back to `127.0.0.1:8787`) for the health
-   check and printed URLs; it does not pass a `--listen` override.
+   `settings.json` as `serve` (falling back to `0.0.0.0:8787`) for the health
+   check and printed URLs; it does not pass a `--listen` override. The health
+   check, browser launch and "This PC" URLs always use `127.0.0.1` when the
+   bind is `0.0.0.0`.
 5. Creates a persistent `start-bat-agent` token with **execute** scope only
    when that name does not already exist. It never creates an admin token by
    default, never prints the token, and writes no token file; the server stores
@@ -57,9 +59,14 @@ The script:
    the address bar. On later runs it cannot recover the plaintext, so it opens
    the plain Setup page and tells you to use the token already saved in your
    MCP config, or to run `start-ego-bridge.bat --new-token` to rotate.
-7. Prints the Setup, docs, MCP and OpenAPI URLs and these numbered steps:
-   open Setup → copy the Kimi Code or generic MCP JSON → add it to the agent's
-   MCP configuration → reload the agent.
+7. Prints the bind address, the Setup/docs/MCP/OpenAPI URLs for this PC, and
+   these numbered steps: open Setup → copy the Kimi Code or generic MCP JSON →
+   add it to the agent's MCP configuration → reload the agent. When the bind is
+   `0.0.0.0`, it also enumerates active, Preferred, non-loopback IPv4 addresses
+   (excluding 169.254/16), labels them by `InterfaceAlias`, removes duplicates
+   and prints a Setup and `/mcp` URL for each. Those are candidate addresses
+   only: firewall and routing decide whether a remote agent can reach them, and
+   a remote agent must never use `127.0.0.1` to reach this PC.
 8. Stays in the foreground. Press Ctrl+C to stop gracefully; closing the
    window attempts a graceful `ctrl_close` shutdown, but Windows may terminate a
    console process after its short close timeout, so treat window close as a
@@ -67,6 +74,14 @@ The script:
    working. `EGO_BRIDGE_NO_BROWSER=1` suppresses the browser launch for
    automation; on a first run without a browser, use `--new-token` without that
    variable if you need the fragment.
+
+> **Network exposure:** the default `0.0.0.0:8787` binds every IPv4 interface.
+> A token is equivalent to command execution on this PC, so any network that can
+> route here may run code as your user. The candidate URLs printed by the
+> launcher are not a promise of reachability: firewall rules, Windows network
+> profiles and Tailscale/tunnel configuration are your responsibility. Set
+> `EGO_BRIDGE_LISTEN=127.0.0.1:8787` (or pass `--listen 127.0.0.1:8787`) for a
+> loopback-only listener.
 
 ## Manual start
 
@@ -84,11 +99,14 @@ Create a token and start the server:
 ```
 
 On Windows use `target\release\ego-bridge.exe` and a normal, non-elevated
-interactive terminal. The default listen address is **`127.0.0.1:8787`**.
-Publish it with a tunnel (Tailscale, Cloudflare Tunnel, SSH forwarding) or pass
-`--listen 0.0.0.0:8787` explicitly if you really need a non-loopback bind.
+interactive terminal. The default listen address is **`0.0.0.0:8787`**, which
+binds every IPv4 interface. A token is equivalent to command execution on the
+host, so treat the default as LAN/VPN-reachable unless a firewall says otherwise.
+Pass `--listen 127.0.0.1:8787` to keep it loopback-only, and expose that with a
+tunnel (Tailscale, Cloudflare Tunnel, SSH forwarding) when you need remote
+access without opening a LAN port.
 
-Open the Setup page and copy the MCP JSON:
+Open the Setup page locally; `0.0.0.0` is not a destination address:
 
 ```
 http://127.0.0.1:8787/setup
@@ -186,7 +204,10 @@ next request. MCP requires `execute`; Setup settings require `admin`.
 
 Security defaults and boundaries:
 
-- The default listen address is loopback-only.
+- The default listen address is `0.0.0.0:8787` (all IPv4 interfaces). Pass
+  `--listen 127.0.0.1:8787` or set `settings.json` to keep it loopback-only.
+- Binding an address does not configure a firewall: reachability and the
+  Windows network profile/Tailscale ACLs are the operator's responsibility.
 - Query-string tokens are off unless `--allow-query-token` is set; a query
   token carries the same scope as its normal bearer token and cannot escalate.
 - CORS is off unless exact origins are configured with `--cors-origin`.
@@ -201,21 +222,23 @@ Security defaults and boundaries:
 - Audit records contain the script SHA-256 and size by default; the body is
   written only with `--audit-script-body`. The audit log rotates by size.
 - A token is still a shell on the host: `nodejs` runs arbitrary Node.js code as
-  your user. Treat tokens like SSH keys and prefer a non-loopback bind only
-  behind a private network or tunnel.
+  your user. Treat tokens like SSH keys. The default binds all IPv4 interfaces,
+  so only run it on networks you trust and keep a firewall or tailnet ACL in
+  front of it.
 
 ## Host setup (macOS, LaunchAgent)
 
 ```sh
 ego-bridge token add pod-a
-ego-bridge service install --listen 127.0.0.1:8787 \
-  --allowed-host mac.your-tailnet.ts.net
+ego-bridge service install --allowed-host mac.your-tailnet.ts.net
 ```
 
 The LaunchAgent must run in the logged-in Aqua session because ego-browser
-reaches ego lite over Mach IPC. Expose the loopback listener with Tailscale or
-another tunnel; pass the public hostname with `--allowed-host` so the MCP
-transport accepts it. `service install` is macOS-only.
+reaches ego lite over Mach IPC. `service install` uses the same default
+`0.0.0.0:8787`; when you reach this Mac through Tailscale or another tunnel,
+pass `--listen 127.0.0.1:8787` to keep the listener off the LAN. Also pass the
+public hostname with `--allowed-host` so the MCP transport accepts it.
+`service install` is macOS-only.
 
 ## Operations
 
@@ -246,7 +269,7 @@ curl -s http://127.0.0.1:8787/healthz
 
 | Flag | Default | Notes |
 |---|---|---|
-| `--listen` | `127.0.0.1:8787` | overrides `settings.json`; also `EGO_BRIDGE_LISTEN` |
+| `--listen` | `0.0.0.0:8787` | overrides `settings.json`; also `EGO_BRIDGE_LISTEN`. Binds every IPv4 interface by default |
 | `--ego-browser` | PATH, then the per-user ego lite CLI | also `EGO_BROWSER_BIN` |
 | `--allowed-host` | none | repeatable; MCP Host allow-list |
 | `--allow-query-token` | `false` | accept `?token=…` when no Authorization header |

@@ -45,15 +45,32 @@ set "EGB_HOME=%EGO_BRIDGE_HOME%"
 if defined EGO_BRIDGE_LISTEN goto :listen_override
 set "LISTEN="
   for /f "usebackq delims=" %%L in (`powershell -NoProfile -Command "$h = if ($env:EGB_HOME) { $env:EGB_HOME } else { Join-Path $env:USERPROFILE '.config\ego-bridge' }; $p = Join-Path $h 'settings.json'; if (Test-Path $p) { try { (ConvertFrom-Json -InputObject (Get-Content -Raw -LiteralPath $p)).listen } catch { '' } }"`) do set "LISTEN=%%L"
-if not defined LISTEN set "LISTEN=127.0.0.1:8787"
+if not defined LISTEN set "LISTEN=0.0.0.0:8787"
 goto :listen_ready
 :listen_override
 set "LISTEN=%EGO_BRIDGE_LISTEN%"
 :listen_ready
 
+rem Split the bind address. 0.0.0.0 is checked and browsed on 127.0.0.1;
+rem a specific address is used as-is. The kind drives the printed URL list.
+set "LISTEN_KIND="
+set "LISTEN_DISPLAY="
+set "LISTEN_PORT=8787"
+set "LISTEN_PUBLIC="
+set "BASE="
 set "EGB_LISTEN=%LISTEN%"
-for /f "usebackq delims=" %%B in (`powershell -NoProfile -Command "$l=$env:EGB_LISTEN; if ($l -match '^\[(.+)\]:(\d+)$') { $h=$Matches[1]; $p=$Matches[2] } elseif ($l -match '^(.*):(\d+)$') { $h=$Matches[1]; $p=$Matches[2] } else { $h=$l; $p='8787' }; if ($h -eq '0.0.0.0') { $h='127.0.0.1' }; if ($h -eq '::' -or $h -eq '0:0:0:0:0:0:0:0') { $h='::1' }; if ($h -match ':' -and $h -notmatch '^\[') { $h='['+$h+']' }; 'http://' + $h + ':' + $p"`) do set "BASE=%%B"
-if not defined BASE set "BASE=http://127.0.0.1:8787"
+for /f "usebackq tokens=1-5 delims=|" %%A in (`powershell -NoProfile -Command "$l=$env:EGB_LISTEN; if ($l -match '^\[(.+)\]:(\d+)$') { $h=$Matches[1]; $p=$Matches[2] } elseif ($l -match '^(.*):(\d+)$') { $h=$Matches[1]; $p=$Matches[2] } else { $h=$l; $p='8787' }; $kind='specific'; $local=$h; $public='1'; if ($h -eq '0.0.0.0') { $kind='all4'; $local='127.0.0.1'; $public='1' } elseif ($h -eq '::' -or $h -eq '0:0:0:0:0:0:0:0') { $kind='all6'; $local='::1'; $public='1' } elseif ($h -eq '127.0.0.1' -or $h -eq '::1') { $public='0' }; $display=$h; if ($display -match ':' -and $display -notmatch '^\[') { $display='['+$display+']' }; if ($local -match ':' -and $local -notmatch '^\[') { $local='['+$local+']' }; $kind + '|' + $display + ':' + $p + '|http://' + $local + ':' + $p + '|' + $p + '|' + $public"`) do (
+  set "LISTEN_KIND=%%A"
+  set "LISTEN_DISPLAY=%%B"
+  set "BASE=%%C"
+  set "LISTEN_PORT=%%D"
+  set "LISTEN_PUBLIC=%%E"
+)
+if defined BASE goto :base_ready
+set "BASE=http://127.0.0.1:8787"
+set "LISTEN_DISPLAY=%LISTEN%"
+if /I "%LISTEN%"=="0.0.0.0:8787" set "LISTEN_KIND=all4"
+:base_ready
 set "HEALTH=%BASE%/healthz"
 
 set "EGB_HEALTH=%HEALTH%"
@@ -103,11 +120,48 @@ goto :home_done
 :home_custom
 echo   Home:    %EGO_BRIDGE_HOME%
 :home_done
-echo   Listen:  %BASE%
+if "%LISTEN_KIND%"=="all4" goto :listen_all4
+if "%LISTEN_KIND%"=="all6" goto :listen_all6
+echo   Listen:  %LISTEN_DISPLAY%
+goto :listen_line_done
+:listen_all4
+echo   Listen:  %LISTEN_DISPLAY% ^(all IPv4 interfaces^)
+goto :listen_line_done
+:listen_all6
+echo   Listen:  %LISTEN_DISPLAY% ^(all IPv6 interfaces^)
+:listen_line_done
+if not "%LISTEN_PUBLIC%"=="1" goto :public_done
+if "%LISTEN_KIND%"=="all4" echo   WARNING: this PC is listening on ALL IPv4 interfaces, not only loopback.
+if "%LISTEN_KIND%"=="all6" echo   WARNING: this PC is listening on ALL IPv6 interfaces, not only loopback.
+echo   Access depends on the network and firewall. A token is equivalent to
+echo   command execution as your user; firewall rules, Windows network profiles
+echo   and tunnels (for example Tailscale) are your responsibility. Binding an
+echo   address does not make it reachable or safe.
+:public_done
+if "%LISTEN_KIND%"=="all4" goto :urls_public
+if "%LISTEN_KIND%"=="all6" goto :urls_public
 echo   Setup:   %BASE%/setup
-echo   Docs:    %BASE%/docs
 echo   MCP:     %BASE%/mcp
+echo   Docs:    %BASE%/docs
 echo   OpenAPI: %BASE%/openapi.json
+goto :urls_done
+:urls_public
+echo   This PC:
+echo     Setup:   %BASE%/setup
+echo     MCP:     %BASE%/mcp
+echo     Docs:    %BASE%/docs
+echo     OpenAPI: %BASE%/openapi.json
+:urls_done
+if not "%LISTEN_KIND%"=="all4" goto :urls_finished
+echo.
+echo Candidate network URLs for remote agents:
+echo   These are this PC's addresses; reachability depends on firewall and
+echo   routing. A remote agent must use an address it can reach, never
+echo   127.0.0.1, which always means the remote machine itself.
+set "NET_ANY="
+for /f "usebackq tokens=1,* delims=|" %%A in (`powershell -NoProfile -Command "$ErrorActionPreference='Stop'; try { $rows=@(Get-NetAdapter -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' } | ForEach-Object { $a=$_; Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -ErrorAction Stop | Where-Object { $_.AddressState -eq 'Preferred' -and $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | ForEach-Object { $a.InterfaceAlias + [char]124 + $_.IPAddress } }); $seen=@{}; foreach($r in ($rows | Sort-Object)){ $ip=$r.Substring($r.IndexOf([char]124)+1); if(-not $seen.ContainsKey($ip)){ $seen[$ip]=$true; $r } }; if($rows.Count -eq 0){ '!NONE' } } catch { '!ERROR' }"`) do call :candidate "%%A" "%%B"
+if not defined NET_ANY echo   WARNING: could not enumerate IPv4 network interfaces; only the local URLs above are shown.
+:urls_finished
 echo.
 if defined CREATED goto :created_message
 echo The "start-bat-agent" token already exists. This launcher cannot recover
@@ -154,6 +208,28 @@ echo.
 echo Server stopped. The "start-bat-agent" token remains valid for saved MCP configs.
 endlocal
 exit /b 0
+
+:candidate
+set "NET_ANY=1"
+set "C_ALIAS=%~1"
+set "C_IP=%~2"
+if "%C_ALIAS%"=="!NONE" goto :candidate_none
+if "%C_ALIAS%"=="!ERROR" goto :candidate_error
+echo   [%C_ALIAS%] %C_IP%
+echo     Setup: http://%C_IP%:%LISTEN_PORT%/setup
+echo     MCP:   http://%C_IP%:%LISTEN_PORT%/mcp
+goto :eof
+
+:candidate_none
+echo   No active non-loopback IPv4 address in Preferred state was found.
+echo   Use the address this PC has on the network the remote agent can reach.
+goto :eof
+
+:candidate_error
+echo   WARNING: could not enumerate IPv4 network interfaces; only the local
+echo   URLs above are shown. Use the address this PC has on the network the
+echo   remote agent can reach.
+goto :eof
 
 :usage
 echo Usage: start-ego-bridge.bat [--new-token^|--rotate]
@@ -219,7 +295,7 @@ exit /b 1
 
 :already_running
 echo ERROR: something is already answering %HEALTH%.
-echo Stop that server, or set EGO_BRIDGE_LISTEN to another loopback port, then retry.
+echo Stop that server, or set EGO_BRIDGE_LISTEN to another port, then retry.
 pause
 endlocal
 exit /b 1

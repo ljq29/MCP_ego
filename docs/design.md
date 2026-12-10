@@ -233,7 +233,10 @@ precedence; a present but invalid header never falls back to the query string;
 duplicate `token` parameters fail closed.
 
 CORS is disabled unless exact origins are configured. The default listen
-address is loopback-only.
+address is `0.0.0.0:8787` (all IPv4 interfaces). A token grants command
+execution as the host user, so the default is only appropriate with a firewall,
+a trusted private network, or a tunnel; `--listen 127.0.0.1:8787` restores a
+loopback-only listener.
 
 ## Audit and logs
 
@@ -254,16 +257,26 @@ script bodies are not logged unless script-body audit is explicitly enabled.
 2. Prefers `target\release\ego-bridge.exe`, then PATH; builds with Cargo when
    needed and fails clearly otherwise.
 3. Uses `EGO_BRIDGE_LISTEN` when set; otherwise reads the same `settings.json`
-   as `serve` and normalizes `0.0.0.0`/IPv6 for the health URL. It does not pass
-   a `--listen` override.
+   as `serve` (default `0.0.0.0:8787`) and normalizes `0.0.0.0`/IPv6 for the
+   health URL and local browser: `0.0.0.0` is checked and opened on
+   `127.0.0.1`, `::` on `::1`, and a specific address is used as-is. It does
+   not pass a `--listen` override.
 4. Creates a persistent `start-bat-agent` **execute** token only when that name
    is absent. It never creates an admin token, does not print the token, and
    stores no plaintext. On first run or `--new-token` it opens
    `/setup#token=...`; later runs open the plain Setup page and tell the user to
    use the token already saved in their MCP config or run `--new-token`.
 5. Starts the server in the same console, waits for `/healthz`, and prints the
-   Setup/docs/MCP URLs and numbered steps. `EGO_BRIDGE_NO_BROWSER=1` suppresses
-   the browser launch for automation.
+   bind address plus the Setup/docs/MCP/OpenAPI URLs for this PC. For a
+   `0.0.0.0` bind it also enumerates active, `Preferred`, non-loopback,
+   non-`169.254/16` IPv4 addresses via `Get-NetAdapter`/`Get-NetIPAddress`,
+   groups them by `InterfaceAlias`, removes duplicate addresses, and prints a
+   Setup and `/mcp` URL for each as a **candidate**. Enumeration is read-only,
+   needs no administrator rights, and a failure adds a warning without failing
+   startup. A specific bind prints only that address. The output warns that
+   reachability depends on the firewall/routing and that a remote agent cannot
+   use `127.0.0.1` to reach this PC. `EGO_BRIDGE_NO_BROWSER=1` suppresses the
+   browser launch for automation.
 6. Stays in the foreground. Ctrl+C is the reliable graceful stop. Windows
    `ctrl_close`/system-shutdown events also start graceful cleanup, but Windows
    may terminate a console process after its short close timeout, so closing

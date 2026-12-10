@@ -11,8 +11,13 @@ concurrency limit, one timeout policy and one artifact store.
 
 Set `$BASE` to the bridge origin, for example `http://127.0.0.1:8787`.
 
-The default listen address is **`127.0.0.1:8787`**. Expose it through a tunnel or
-a private network; do not expose an unauthenticated port to the internet.
+The default listen address is **`0.0.0.0:8787`**, which binds every IPv4
+interface. A token grants command execution on the host, so restrict
+reachability with a firewall, a trusted private network, or a tunnel, or pass
+`--listen 127.0.0.1:8787` to keep it loopback-only. Use
+`http://127.0.0.1:8787` locally; `0.0.0.0` is a bind address, not a destination.
+A remote client must use an address it can route to, never its own
+`127.0.0.1`.
 
 ## Authentication and scopes
 
@@ -466,8 +471,8 @@ This supports a reverse proxy that terminates TLS; the proxy must overwrite
 these headers rather than append untrusted client values.
 
 `POST /setup/settings` requires `admin` and persists the next listen address in
-`settings.json`. It takes effect on the next restart; rebinding is not live.
-Port 0 is rejected.
+`settings.json`. The default is `0.0.0.0:8787` (all IPv4 interfaces). It takes
+effect on the next restart; rebinding is not live. Port 0 is rejected.
 
 The Windows launcher creates a persistent `start-bat-agent` **execute** token
 only when that name is absent. On the first run (or `--new-token`) it opens
@@ -478,7 +483,11 @@ Normal exit does **not** revoke the token, so saved MCP configurations keep
 working. `--new-token` revokes and recreates that fixed name only; the launcher
 does not create an admin token, and only its hash is stored in `tokens.json`.
 It uses `EGO_BRIDGE_LISTEN` when set, otherwise the same `settings.json` as
-`serve`, and supports `EGO_BRIDGE_NO_BROWSER=1` for automation.
+`serve`, and supports `EGO_BRIDGE_NO_BROWSER=1` for automation. For a `0.0.0.0`
+bind it prints the local `127.0.0.1` Setup/MCP URLs and candidate URLs for the
+PC's active non-loopback IPv4 addresses, grouped by interface. Candidate
+reachability depends on firewall and routing, and a remote agent must not use
+`127.0.0.1` to reach this PC.
 
 ## Examples
 
