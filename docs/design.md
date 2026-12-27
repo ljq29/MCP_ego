@@ -280,8 +280,8 @@ settings across flags and `settings.json`.
   address (mapping `0.0.0.0`/`::` to loopback) to fail fast if another server is
   accepting connections, print a startup summary once reachable and optionally
   open `/setup#token=...` in the default browser without shell quoting. The
-  browser open is controlled by `--open-browser`, `config.yaml` `open_browser`
-  and `EGO_BRIDGE_NO_BROWSER`.
+  browser open is off by default (`open_browser: false`) and controlled by
+  `--open-browser`, `config.yaml` `open_browser` and `EGO_BRIDGE_NO_BROWSER`.
 
 ## Audit and logs
 

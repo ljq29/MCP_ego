@@ -1,6 +1,6 @@
 [package]
 name = "ego-bridge"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 rust-version = "1.89"
 description = "Share one machine's ego lite browser with agents on other machines over MCP (Streamable HTTP), with a drop-in ego-browser client."

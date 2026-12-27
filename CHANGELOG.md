@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.3.2
+
+### Changed
+
+- Browser auto-open is now **off by default**: the generated `config.yaml`
+  template uses `open_browser: false` and a missing `open_browser` key defaults
+  to `false`. Set `open_browser: true` in `config.yaml` or pass `--open-browser`
+  to open `/setup#token=...` automatically. Existing `config.yaml` files keep
+  their current value.
+
 ## v0.3.1
 
 ### Added

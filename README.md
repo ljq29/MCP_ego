@@ -74,9 +74,9 @@ console: config file path, home directory, listen address with a network
 exposure warning, local Setup/MCP/Docs/OpenAPI URLs (plus a candidate LAN IPv4
 URL when listening on `0.0.0.0`), the `MCP token (<scope>):` value and its
 plaintext location in `config.yaml`. It also opens `/setup#token=...` in the
-default browser when `open_browser` is true (the template default). Set
-`EGO_BRIDGE_NO_BROWSER=1` to suppress the browser launch or pass
-`--open-browser false`. The fragment is read only by the page and removed from
+default browser when `open_browser` is true (`false` by default). Set
+`open_browser: true` in `config.yaml` or pass `--open-browser` to enable it;
+`EGO_BRIDGE_NO_BROWSER=1` and `--open-browser false` also suppress it. The fragment is read only by the page and removed from
 the address bar. Press Ctrl+C to stop gracefully; normal exit keeps the token,
 so saved MCP configurations keep working.
 

@@ -538,16 +538,14 @@ fn primary_lan_ipv4() -> Option<Ipv4Addr> {
     }
 }
 
-fn should_open_browser(args: &ServeArgs, file_cfg: &FileConfig, interactive_default: bool) -> bool {
+fn should_open_browser(args: &ServeArgs, file_cfg: &FileConfig) -> bool {
     if let Some(value) = std::env::var_os("EGO_BRIDGE_NO_BROWSER")
         && !value.is_empty()
         && value.as_os_str() != std::ffi::OsStr::new("0")
     {
         return false;
     }
-    args.open_browser
-        .or(file_cfg.open_browser)
-        .unwrap_or(interactive_default)
+    args.open_browser.or(file_cfg.open_browser).unwrap_or(false)
 }
 
 fn open_browser(url: &str) -> std::io::Result<std::process::Child> {
@@ -622,11 +620,7 @@ fn print_startup_summary(
     println!("  Press Ctrl+C to stop.");
 }
 
-async fn run_serve(
-    cli_config: Option<&Path>,
-    args: ServeArgs,
-    interactive_default: bool,
-) -> anyhow::Result<()> {
+async fn run_serve(cli_config: Option<&Path>, args: ServeArgs) -> anyhow::Result<()> {
     init_tracing("info");
     reject_elevated()?;
 
@@ -653,7 +647,7 @@ async fn run_serve(
     let probe = probe_addr(options.listen);
     ensure_listener_free(options.listen, probe).await?;
 
-    let should_open = should_open_browser(&args, &file_cfg, interactive_default);
+    let should_open = should_open_browser(&args, &file_cfg);
     let listen = options.listen;
     let config_path_for_task = config_path.clone();
     let home_for_task = home.clone();
@@ -686,10 +680,10 @@ async fn run_serve(
 async fn run(cli: Cli) -> anyhow::Result<i32> {
     match cli.command {
         None => {
-            run_serve(cli.config.as_deref(), cli.serve_args, true).await?;
+            run_serve(cli.config.as_deref(), cli.serve_args).await?;
         }
         Some(Commands::Serve(args)) => {
-            run_serve(cli.config.as_deref(), args, false).await?;
+            run_serve(cli.config.as_deref(), args).await?;
         }
         Some(Commands::Token(command)) => {
             let (config_path, _text, file_cfg) = load_config(cli.config.as_deref())?;

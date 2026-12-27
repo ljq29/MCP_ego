@@ -98,8 +98,9 @@ token: ""
 token_scope: execute
 
 # Open /setup#token=... in the default browser once the server is ready.
-# EGO_BRIDGE_NO_BROWSER=1 suppresses the browser launch.
-open_browser: true
+# Off by default. Set true (or pass --open-browser) to open it automatically.
+# EGO_BRIDGE_NO_BROWSER=1 also suppresses the browser launch.
+open_browser: false
 "#;
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -274,7 +275,7 @@ mod tests {
         assert_eq!(config.home_value(), None);
         assert_eq!(config.token_value(), None);
         assert_eq!(config.token_scope, Some(Scope::Execute));
-        assert_eq!(config.open_browser, Some(true));
+        assert_eq!(config.open_browser, Some(false));
         assert!(TEMPLATE.contains("0.0.0.0:8787"));
         assert!(TEMPLATE.contains("127.0.0.1:8787"));
         assert!(TEMPLATE.contains("PLAINTEXT"));
