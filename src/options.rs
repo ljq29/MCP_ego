@@ -11,8 +11,6 @@ pub struct ServeOptions {
     pub listen: SocketAddr,
     pub home: PathBuf,
     pub ego_browser: PathBuf,
-    /// Extra `Host` header values to accept (for example the tailnet name).
-    pub allowed_hosts: Vec<String>,
     /// Accept a query-string token when no Authorization header is present.
     /// Disabled by default because URLs leak into logs and history.
     pub allow_query_token: bool,
@@ -140,7 +138,6 @@ mod tests {
             listen: SocketAddr::from(([127, 0, 0, 1], 8787)),
             home: PathBuf::from("."),
             ego_browser: PathBuf::from("ego-browser"),
-            allowed_hosts: Vec::new(),
             allow_query_token: false,
             cors_origins: Vec::new(),
             max_concurrent_runs: 1,

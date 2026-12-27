@@ -91,6 +91,8 @@ pub enum TokenError {
     InvalidName(String),
     #[error("a client named {0:?} already exists; revoke it first")]
     Exists(String),
+    #[error("token must not be empty")]
+    EmptyToken,
     #[error("read {path}: {source}")]
     Read { path: PathBuf, source: io::Error },
     #[error("parse {path}: {source}")]
@@ -110,6 +112,15 @@ pub struct TokenStore {
 pub fn hash_token(token: &str) -> String {
     let digest = Sha256::digest(token.as_bytes());
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A fresh bearer token: `egb_` followed by 32 random bytes in URL-safe
+/// base64 without padding.
+pub fn generate_token() -> String {
+    format!(
+        "{TOKEN_PREFIX}{}",
+        URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
+    )
 }
 
 fn valid_name(name: &str) -> bool {
@@ -163,10 +174,7 @@ impl TokenStore {
         if file.clients.iter().any(|client| client.name == name) {
             return Err(TokenError::Exists(name.to_owned()));
         }
-        let token = format!(
-            "{TOKEN_PREFIX}{}",
-            URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
-        );
+        let token = generate_token();
         file.clients.push(ClientEntry {
             name: name.to_owned(),
             token_sha256: hash_token(&token),
@@ -175,6 +183,29 @@ impl TokenStore {
         });
         self.save(&file)?;
         Ok(token)
+    }
+
+    /// Create or replace the token named `name` with `token` and `scope`.
+    /// Any existing entry with the same name or the same token digest is
+    /// removed first, so reusing a token across restarts never duplicates it.
+    pub fn set_token(&self, name: &str, token: &str, scope: Scope) -> Result<(), TokenError> {
+        if !valid_name(name) {
+            return Err(TokenError::InvalidName(name.to_owned()));
+        }
+        if token.trim().is_empty() {
+            return Err(TokenError::EmptyToken);
+        }
+        let mut file = self.load()?;
+        let digest = hash_token(token);
+        file.clients
+            .retain(|client| client.name != name && client.token_sha256 != digest);
+        file.clients.push(ClientEntry {
+            name: name.to_owned(),
+            token_sha256: digest,
+            created_at: humantime::format_rfc3339_seconds(std::time::SystemTime::now()).to_string(),
+            scope,
+        });
+        self.save(&file)
     }
 
     /// Remove a client. Returns whether it existed.
@@ -301,6 +332,72 @@ mod tests {
             store.add("a", Scope::Execute)?,
             store.add("b", Scope::Execute)?
         );
+        Ok(())
+    }
+
+    #[test]
+    fn set_token_upserts_and_replaces_the_old_token() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let store = TokenStore::new(temp.path().join("tokens.json"));
+
+        store.set_token("config-agent", "egb_first-token_123", Scope::Execute)?;
+        assert_eq!(
+            store.authenticate("egb_first-token_123")?,
+            Some(Principal {
+                name: "config-agent".to_owned(),
+                scope: Scope::Execute,
+            })
+        );
+
+        store.set_token("config-agent", "egb_second-token_456", Scope::ReadOnly)?;
+        assert_eq!(store.authenticate("egb_first-token_123")?, None);
+        assert_eq!(
+            store.authenticate("egb_second-token_456")?,
+            Some(Principal {
+                name: "config-agent".to_owned(),
+                scope: Scope::ReadOnly,
+            })
+        );
+        assert_eq!(store.list()?.len(), 1);
+
+        let saved = fs::read_to_string(store.path())?;
+        assert!(!saved.contains("egb_second-token_456"));
+        assert!(saved.contains(&hash_token("egb_second-token_456")));
+        Ok(())
+    }
+
+    #[test]
+    fn set_token_rejects_empty_tokens_and_invalid_names() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let temp = tempfile::tempdir()?;
+        let store = TokenStore::new(temp.path().join("tokens.json"));
+        assert!(matches!(
+            store.set_token("config-agent", "   ", Scope::Execute),
+            Err(TokenError::EmptyToken)
+        ));
+        assert!(matches!(
+            store.set_token("bad name", "egb_ok", Scope::Execute),
+            Err(TokenError::InvalidName(_))
+        ));
+        assert!(store.list()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn set_token_deduplicates_an_existing_digest_under_another_name()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let store = TokenStore::new(temp.path().join("tokens.json"));
+        let token = store.add("old-name", Scope::Execute)?;
+        store.set_token("config-agent", &token, Scope::Admin)?;
+        assert_eq!(
+            store.authenticate(&token)?,
+            Some(Principal {
+                name: "config-agent".to_owned(),
+                scope: Scope::Admin,
+            })
+        );
+        assert_eq!(store.list()?.len(), 1);
         Ok(())
     }
 

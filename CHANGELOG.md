@@ -1,9 +1,26 @@
 # Changelog
 
-## Unreleased
+## v0.3.0
 
 ### Added
 
+- **`config.yaml` next to the executable**: on first run a fully commented
+  template is created (atomically, owner-only on Unix) holding every `serve`
+  setting plus `token`, `token_scope`, `home` and `open_browser`. Comments
+  survive token write-back via `yaml-edit`. Select another file with
+  `--config <path>` or `EGO_BRIDGE_CONFIG`. Precedence is CLI flags / clap
+  environment variables > `config.yaml` > built-in defaults. `--rotate-token`
+  forces a new random token that replaces the one stored in `config.yaml`.
+- **Double-click / no-subcommand interactive serve**: running `ego-bridge`
+  without a subcommand starts the server with built-in defaults (overridden by
+  `config.yaml`). On startup it auto-provisions a plaintext `token` into
+  `config.yaml` (preserving comments) and upserts it into `tokens.json` as the
+  fixed `config-agent` client under `token_scope` (default `execute`), reuses
+  that token across restarts, refuses elevated Windows sessions (ego lite
+  rejects them), probes the listen address to detect an already-running server,
+  prints a startup summary (config path, home, listen warning, Setup/MCP/Docs/
+  OpenAPI URLs, `MCP token`) and opens `/setup#token=...` in the default
+  browser (`open_browser` / `--open-browser` / `EGO_BRIDGE_NO_BROWSER`).
 - **Workspace mode** as the default for REST and direct MCP `nodejs` calls.
   Each run gets a fresh working directory, inputs are uploaded to relative
   paths, outputs are a relative whitelist, and no JavaScript preamble, loader or
@@ -41,6 +58,21 @@
 
 ### Changed
 
+- Server data `home` now defaults to the directory containing `config.yaml`
+  (normally next to the executable) instead of `~/.config/ego-bridge` /
+  `%USERPROFILE%\.config\ego-bridge`; override with `home` in `config.yaml` or
+  `EGO_BRIDGE_HOME`.
+- `token` CLI subcommands (`add`/`list`/`revoke`) use the same server home
+  resolution as `serve` (and load `config.yaml`), so they share `tokens.json`.
+  Client-only `connect`/`client` keep the previous client home resolution.
+- `start-ego-bridge.bat` is simplified to a thin wrapper around
+  `ego-bridge serve`: token provisioning, startup banner, browser launch and
+  graceful shutdown are handled by the executable. It also looks for
+  `ego-bridge.exe` beside the script (release zip layout) and maps
+  `--new-token`/`--rotate` to `--rotate-token`.
+- MCP Host allow-list validation is disabled so LAN IP addresses, tunnel
+  hostnames and reverse-proxy authorities work without `--allowed-host` or
+  `EGO_BRIDGE_ALLOWED_HOSTS`. Bearer-token authentication remains required.
 - The default listen address is **`0.0.0.0:8787`** (all IPv4 interfaces). A
   token grants command execution on the host, so only use the default on
   networks you trust and keep a firewall, private network, or tunnel in front
@@ -79,10 +111,13 @@
 
 ### Security
 
-- The Windows launcher prints the `start-bat-agent` execute token in the
-  console. The DPAPI file is bound to the current Windows user and machine,
-  but console scrollback and session logs are not protected; treat them as
-  credentials and rotate with `--new-token` if they were shared.
+- `config.yaml` stores the `config-agent` bearer token in plaintext (default
+  `token_scope` is `execute`, i.e. command execution as the host user), and the
+  startup summary prints it in the console. Anyone who can read `config.yaml`,
+  scrollback or session logs holds the token; keep the folder private, prefer
+  `token_scope: readonly` where execution is not needed, and rotate with
+  `--rotate-token` (or `--new-token`/`--rotate` with the launcher) if it leaks.
+  `tokens.json` still stores only SHA-256 digests.
 - The default bind is all IPv4 interfaces. The Setup page shows a network
   exposure warning for any non-loopback configured listen address, and the
   Windows launcher labels enumerated addresses as candidates rather than

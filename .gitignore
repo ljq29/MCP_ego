@@ -1,3 +1,10 @@
 /target
 *.tmp
 /.tooling/
+
+# Local runtime config and state (config.yaml holds a plaintext token)
+/config.yaml
+/tokens.json
+/audit.jsonl
+/runs/
+/artifacts/

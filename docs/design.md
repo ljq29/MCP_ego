@@ -38,6 +38,7 @@ Both use the same execution core, limits and artifact store.
 
 One Rust binary, `ego-bridge`:
 
+- no subcommand (double-click): interactive `serve` with built-in defaults;
 - `serve`: axum HTTP server with:
   - `/mcp` (rmcp Streamable HTTP),
   - `/v1` REST,
@@ -232,11 +233,55 @@ Query-string API tokens remain opt-in. An Authorization header always takes
 precedence; a present but invalid header never falls back to the query string;
 duplicate `token` parameters fail closed.
 
-CORS is disabled unless exact origins are configured. The default listen
-address is `0.0.0.0:8787` (all IPv4 interfaces). A token grants command
-execution as the host user, so the default is only appropriate with a firewall,
-a trusted private network, or a tunnel; `--listen 127.0.0.1:8787` restores a
-loopback-only listener.
+CORS is disabled unless exact origins are configured. MCP Host allow-list
+validation is disabled, so clients can connect through any valid hostname or IP
+authority; authentication is still required. The default listen address is
+`0.0.0.0:8787` (all IPv4 interfaces). A token grants command execution as the
+host user, so the default is only appropriate with a firewall, a trusted private
+network, or a tunnel; `--listen 127.0.0.1:8787` restores a loopback-only
+listener.
+
+## Configuration
+
+Portable hosts prefer `config.yaml` next to the executable over scattering
+settings across flags and `settings.json`.
+
+- **Config path**: `--config <path>` (global CLI option) or `EGO_BRIDGE_CONFIG`
+  selects the file; otherwise it is `config.yaml` in the directory containing
+  `ego-bridge.exe`. If the file is missing, a commented template is written
+  atomically (owner-only on Unix) and used immediately. Existing files are
+  parsed with `serde_yaml_ng`; unknown keys are ignored and a malformed file
+  reports its path and YAML error.
+- **Layering**: CLI flags / clap environment variables > `config.yaml` >
+  built-in defaults. `listen` falls back to legacy `settings.json` before its
+  built-in default when neither CLI nor `config.yaml` sets it. The template
+  supplies every key, including `listen`, with the same defaults as `serve`.
+- **Plaintext token**: the template has `token: ""` and `token_scope: execute`.
+  When `token` is empty (or `--rotate-token` is passed), startup generates an
+  `egb_...` token and writes it back into `config.yaml` using `yaml-edit`, which
+  preserves the template's comments, custom user comments and formatting. The
+  same token is upserted into `tokens.json` under the fixed client name
+  `config-agent` via `TokenStore::set_token`, which removes any prior entry with
+  that name or the same token digest. `tokens.json` still stores only the
+  SHA-256 digest; `config.yaml` is the only place the runtime token is kept in
+  plaintext. Anyone who can read `config.yaml` holds the token and its scope
+  (with `execute`, that is command execution as the host user).
+- **Home**: server data (`tokens.json`, `runs/`, `artifacts/`, `audit.jsonl`)
+  defaults to the directory containing `config.yaml`, not
+  `~/.config/ego-bridge`/`%USERPROFILE%\.config\ego-bridge`. Resolution order is
+  `EGO_BRIDGE_HOME` (non-empty) > `home` in `config.yaml` (relative values
+  resolve against the config directory) > the config directory itself. `token`
+  subcommands use this same resolution so they share the server's
+  `tokens.json`; client-only state (`connect`/`client`) keeps the previous
+  `config::home_dir()` resolution.
+- **Interactive default**: running the executable without a subcommand starts
+  the server with built-in defaults (the template supplies config values). Both
+  `serve` and the no-subcommand mode bootstrap the token, probe the listen
+  address (mapping `0.0.0.0`/`::` to loopback) to fail fast if another server is
+  accepting connections, print a startup summary once reachable and optionally
+  open `/setup#token=...` in the default browser without shell quoting. The
+  browser open is controlled by `--open-browser`, `config.yaml` `open_browser`
+  and `EGO_BRIDGE_NO_BROWSER`.
 
 ## Audit and logs
 
@@ -251,54 +296,31 @@ script bodies are not logged unless script-body audit is explicitly enabled.
 
 ## Windows launcher
 
-`start-ego-bridge.bat` is a foreground launcher:
+`start-ego-bridge.bat` is a thin foreground wrapper around `ego-bridge serve`:
 
-1. Refuses an elevated terminal.
-2. Prefers `target\release\ego-bridge.exe`, then PATH; builds with Cargo when
-   needed and fails clearly otherwise.
-3. Uses `EGO_BRIDGE_LISTEN` when set; otherwise reads the same `settings.json`
-   as `serve` (default `0.0.0.0:8787`) and normalizes `0.0.0.0`/IPv6 for the
-   health URL and local browser: `0.0.0.0` is checked and opened on
-   `127.0.0.1`, `::` on `::1`, and a specific address is used as-is. It does
-   not pass a `--listen` override.
-4. Creates a persistent `start-bat-agent` **execute** token only when that name
-   is absent. The plaintext is encrypted with Windows DPAPI for the current
-   user (`ConvertTo-SecureString`/`ConvertFrom-SecureString`) into
-   `start-bat-agent.token.dpapi` in the bridge home and printed on every start;
-   `tokens.json` still keeps only the hash. It never creates an admin token.
-   On every start it opens `/setup#token=...`.
-5. Starts the server in the same console and waits for `/healthz`. It then
-   calls `GET /v1/capabilities` with the token: only an explicit 401/403
-   revokes and recreates the fixed name and rewrites the DPAPI file; network
-   errors and 5xx never rotate. If the name exists without a DPAPI file (an
-   older launcher), it revokes that one name, creates and saves a new token,
-   and tells the user to update old MCP configurations. `--new-token` also
-   rewrites the DPAPI file; a startup failure that revokes a token created by
-   this run deletes its ciphertext too.
-6. Prints the bind address plus the Setup/docs/MCP/OpenAPI URLs for this PC. For
-   a `0.0.0.0` bind it also enumerates active, `Preferred`, non-loopback,
-   non-`169.254/16` IPv4 addresses via `Get-NetAdapter`/`Get-NetIPAddress`,
-   groups them by `InterfaceAlias`, removes duplicate addresses, and prints a
-   Setup and `/mcp` URL for each as a **candidate**. Enumeration is read-only,
-   needs no administrator rights, and a failure adds a warning without failing
-   startup. A specific bind prints only that address. The output warns that
-   reachability depends on the firewall/routing and that a remote agent cannot
-   use `127.0.0.1` to reach this PC. `EGO_BRIDGE_NO_BROWSER=1` suppresses the
-   browser launch for automation; the token is still printed.
-7. Stays in the foreground. Ctrl+C is the reliable graceful stop. Windows
-   `ctrl_close`/system-shutdown events also start graceful cleanup, but Windows
-   may terminate a console process after its short close timeout, so closing
-   the window is a best-effort graceful/hard stop. Normal exit does not revoke
-   the token, so saved MCP configurations continue to work. Startup failure
-   revokes only a token this run created.
+1. Refuses an elevated terminal (same PowerShell `IsInRole` + `net session`
+   fallback as before).
+2. Maps an optional first argument `--new-token` or `--rotate` to
+   `--rotate-token`; otherwise forwards the original arguments after `serve`.
+3. Looks for `ego-bridge.exe` beside the script (release zip layout), then
+   `target\release\ego-bridge.exe`, then `ego-bridge.exe` on PATH; if none
+   exists it builds with `cargo build --release --locked` using Cargo from PATH
+   or `.tooling\cargo\bin\cargo.exe` (with `RUSTUP_HOME`/`CARGO_HOME` pointed at
+   `.tooling` when present).
+4. Runs `"%EXE%" serve %ARGS%` in the foreground console and pauses on error.
+   Token creation, `config.yaml` write-back, the startup banner, browser launch
+   (`/setup#token=...`), the listen default (from `config.yaml`, fallback
+   `0.0.0.0:8787`), health probing and Ctrl+C graceful shutdown are all handled
+   by the executable itself. `EGO_BRIDGE_NO_BROWSER=1` suppresses the browser
+   launch; the token is still printed and stored in `config.yaml`.
+5. Normal exit does not revoke the `config-agent` token, so saved MCP
+   configurations continue to work.
 
-The page removes the fragment from the address bar; the server stores only the
-hash. `--new-token` revokes and recreates only the fixed launcher name.
-
-Printing the token is an explicit trade-off requested by the operator: the
-console and its scrollback are a credential surface, while the DPAPI file is
-bound to the Windows user and machine. Reading the console is equivalent to
-holding the execute token.
+The executable also refuses an elevated Windows session unless
+`EGO_BRIDGE_ALLOW_ELEVATED=1` is set, because ego lite rejects elevated
+processes. `config.yaml` and the console output are credential surfaces: the
+token is printed and stored in plaintext there, so rotate it with
+`--rotate-token` if it leaks.
 
 ## Testing and live verification
 

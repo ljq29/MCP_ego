@@ -1,11 +1,11 @@
 [package]
 name = "ego-bridge"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Share one machine's ego lite browser with agents on other machines over MCP (Streamable HTTP), with a drop-in ego-browser client."
 license = "MIT"
-repository = "https://github.com/nguyenvanduocit/ego-bridge"
+repository = "https://github.com/ljq29/MCP_ego"
 readme = "README.md"
 keywords = ["mcp", "browser", "automation", "ego-lite", "agent"]
 categories = ["command-line-utilities", "web-programming"]
@@ -33,6 +33,7 @@ rmcp = { version = "3.8.0", default-features = false, features = [
 ] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_yaml_ng = "0.10"
 sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "io-util", "fs", "time", "signal", "sync", "net"] }
@@ -41,6 +42,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 walkdir = "2"
+yaml-edit = { version = "0.3.6", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", features = ["process"] }

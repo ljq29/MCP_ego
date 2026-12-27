@@ -399,14 +399,8 @@ fn build_mcp_config(
     options: &ServeOptions,
     cancel: CancellationToken,
 ) -> StreamableHttpServerConfig {
-    let mut hosts = vec![
-        "localhost".to_owned(),
-        "127.0.0.1".to_owned(),
-        "::1".to_owned(),
-    ];
-    hosts.extend(options.allowed_hosts.iter().cloned());
     let mut config = StreamableHttpServerConfig::default()
-        .with_allowed_hosts(hosts)
+        .disable_allowed_hosts()
         .with_sse_keep_alive(Some(Duration::from_secs(15)))
         // Stateless: every call stands alone, and a client that disconnects
         // cancels its run (rmcp only cancels on disconnect without sessions).
@@ -579,7 +573,7 @@ where
     Ok(())
 }
 
-async fn wait_for_signal() {
+pub async fn wait_for_signal() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};

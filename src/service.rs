@@ -132,14 +132,14 @@ mod tests {
     fn plist_runs_serve_in_the_gui_session_with_escaped_arguments() {
         let text = plist(
             Path::new("/opt/ego bridge/ego-bridge"),
-            &["--allowed-host".to_owned(), "a&b".to_owned()],
+            &["--cors-origin".to_owned(), "https://a&b.example".to_owned()],
             Path::new("/srv/egb"),
             Path::new("/tmp/log.txt"),
         );
         assert!(text.contains("<key>EGO_BRIDGE_HOME</key>\n    <string>/srv/egb</string>"));
         assert!(text.contains("<string>/opt/ego bridge/ego-bridge</string>"));
         assert!(text.contains("<string>serve</string>"));
-        assert!(text.contains("<string>a&amp;b</string>"));
+        assert!(text.contains("<string>https://a&amp;b.example</string>"));
         assert!(text.contains("<key>LimitLoadToSessionType</key>\n  <string>Aqua</string>"));
     }
 }

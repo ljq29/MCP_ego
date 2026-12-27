@@ -2,6 +2,10 @@
 
 Use one machine's ego lite browser (Citro Labs) from agents on other machines.
 
+This repository (`MCP_ego`) is a maintained fork/build of
+[nguyenvanduocit/ego-bridge](https://github.com/nguyenvanduocit/ego-bridge);
+the upstream MIT license is retained.
+
 ego-bridge is an independent project, not affiliated with or endorsed by Citro Labs.
 
 ego lite runs on one Mac or Windows PC. Its `ego-browser` command talks to the app over
@@ -30,68 +34,69 @@ The full REST reference, examples and limits are in
 
 ## Quick start on Windows (recommended)
 
-Run `start-ego-bridge.bat` from a **normal, non-elevated** terminal in the folder
-that contains the project or installed binary:
+Download the Windows release zip from
+[github.com/ljq29/MCP_ego/releases](https://github.com/ljq29/MCP_ego/releases),
+or build it yourself with `cargo build --release --locked` (Rust 1.89 or newer).
+Release archives contain `ego-bridge.exe` and `start-ego-bridge.bat` side by side.
 
-```bat
-start-ego-bridge.bat
-```
+Start it from a **normal, non-elevated** Windows session in any of these ways:
 
-Windows release archives include `start-ego-bridge.bat` next to the binary.
+- Double-click `ego-bridge.exe` (no subcommand starts the interactive server).
+- Run `start-ego-bridge.bat` from a normal terminal (a thin wrapper around
+  `ego-bridge.exe serve`; it maps `--new-token` or `--rotate` to
+  `--rotate-token` and builds with Cargo if no binary is found).
+- Run `ego-bridge.exe serve` manually.
 
-The script:
+ego lite rejects elevated processes, so `ego-bridge.exe` and the launcher both
+refuse to start from an elevated (Administrator) shell.
 
-1. Refuses an elevated terminal (ego lite rejects an elevated `ego-browser`).
-2. Uses `target\release\ego-bridge.exe`, then `ego-bridge.exe` on `PATH`.
-3. If neither exists, runs `cargo build --release --locked` when Cargo is
-   available, otherwise exits with a clear error.
-4. Uses `EGO_BRIDGE_LISTEN` when set. Otherwise it reads the same
-   `settings.json` as `serve` (falling back to `0.0.0.0:8787`) for the health
-   check and printed URLs; it does not pass a `--listen` override. The health
-   check, browser launch and "This PC" URLs always use `127.0.0.1` when the
-   bind is `0.0.0.0`.
-5. Creates a persistent `start-bat-agent` token with **execute** scope when that
-   name does not exist. The plaintext is encrypted with Windows DPAPI for the
-   current user and saved as `start-bat-agent.token.dpapi` in the bridge home
-   (`%USERPROFILE%\.config\ego-bridge`, or `EGO_BRIDGE_HOME`). It never creates
-   an admin token, and only the token hash is stored in `tokens.json`.
-6. On every start it decrypts the DPAPI file and prints the current token as
-   `MCP token (execute):`, then opens `…/setup#token=...`. The fragment is read
-   only by the page and removed from the address bar. After the health check it
-   calls `GET /v1/capabilities` with the token: only an explicit 401/403
-   revokes and recreates the fixed `start-bat-agent` token and rewrites the
-   DPAPI file. Network errors and 5xx responses never rotate it. If a token
-   with that name exists but no DPAPI file does (an older launcher), it revokes
-   that single name, creates and saves a new token, and tells you to update old
-   MCP configurations.
-7. Prints the bind address, the Setup/docs/MCP/OpenAPI URLs for this PC, and
-   these numbered steps: open Setup → copy the Kimi Code or generic MCP JSON →
-   add it to the agent's MCP configuration → reload the agent. When the bind is
-   `0.0.0.0`, it also enumerates active, Preferred, non-loopback IPv4 addresses
-   (excluding 169.254/16), labels them by `InterfaceAlias`, removes duplicates
-   and prints a Setup and `/mcp` URL for each. Those are candidate addresses
-   only: firewall and routing decide whether a remote agent can reach them, and
-   a remote agent must never use `127.0.0.1` to reach this PC.
-8. Stays in the foreground. Press Ctrl+C to stop gracefully; closing the
-   window attempts a graceful `ctrl_close` shutdown, but Windows may terminate a
-   console process after its short close timeout, so treat window close as a
-   best-effort/hard stop. No normal-exit revoke happens, so saved MCP configurations keep
-   working. `EGO_BRIDGE_NO_BROWSER=1` suppresses the browser launch for
-   automation; the token is still printed in the console, so it is available
-   without a browser.
+On first run, `ego-bridge.exe` creates `config.yaml` next to the executable from
+a commented template. Everything `serve` needs lives there: the bind address,
+ego-browser path, timeouts, size limits, `home`, `token_scope` and the bearer
+`token`. If `token` is empty, a random token is generated, written back into
+`config.yaml` in plaintext **with all comments preserved**, and registered as
+the fixed `config-agent` client in `tokens.json` using `token_scope` (default
+`execute`; only the SHA-256 hash is stored in `tokens.json`). Later starts reuse
+the same token from `config.yaml`. Pass `--rotate-token` (or run
+`start-ego-bridge.bat --new-token` / `--rotate`) to generate a new token and
+rewrite `config.yaml`.
 
-> **Token exposure:** the launcher prints the execute token on every start, and
-> the token is equivalent to command execution as your user. Anyone who can
-> read this console, its scrollback, or a saved session log can run commands on
-> this PC. Use `--new-token` if the console was captured or shared.
+Precedence is **CLI flags / clap environment variables > `config.yaml` >
+built-in defaults**. Pass `--config <path>` or set `EGO_BRIDGE_CONFIG` to use a
+different config file; by default it is `config.yaml` next to the executable.
+Server data (`tokens.json`, `runs/`, `artifacts/`, `audit.jsonl`) defaults to
+the directory containing `config.yaml` (normally next to the executable) unless
+`EGO_BRIDGE_HOME` is set or `home` is configured in `config.yaml` (relative
+`home` values resolve against the config file's directory).
+
+Once the server is accepting connections it prints a startup summary to the
+console: config file path, home directory, listen address with a network
+exposure warning, local Setup/MCP/Docs/OpenAPI URLs (plus a candidate LAN IPv4
+URL when listening on `0.0.0.0`), the `MCP token (<scope>):` value and its
+plaintext location in `config.yaml`. It also opens `/setup#token=...` in the
+default browser when `open_browser` is true (the template default). Set
+`EGO_BRIDGE_NO_BROWSER=1` to suppress the browser launch or pass
+`--open-browser false`. The fragment is read only by the page and removed from
+the address bar. Press Ctrl+C to stop gracefully; normal exit keeps the token,
+so saved MCP configurations keep working.
+
+> **Token exposure (read this):** unlike `tokens.json`, which stores only
+> SHA-256 hashes, `config.yaml` now contains a **plaintext bearer token**.
+> Anyone who can read `config.yaml` (or the console output) can run commands on
+> this PC as your user when `token_scope` is `execute` (or `admin`); with
+> `readonly` they can still read runs, output and artifacts. Keep the folder
+> private (do not commit or share `config.yaml`), consider `token_scope:
+> readonly` where execution is not needed, and run with `--rotate-token` (or
+> delete the `token` value) if it leaks. A token is still a shell on the host:
+> treat it like an SSH private key.
 
 > **Network exposure:** the default `0.0.0.0:8787` binds every IPv4 interface.
 > A token is equivalent to command execution on this PC, so any network that can
-> route here may run code as your user. The candidate URLs printed by the
-> launcher are not a promise of reachability: firewall rules, Windows network
-> profiles and Tailscale/tunnel configuration are your responsibility. Set
-> `EGO_BRIDGE_LISTEN=127.0.0.1:8787` (or pass `--listen 127.0.0.1:8787`) for a
-> loopback-only listener.
+> route here may run code as your user. Candidate LAN URLs printed by the server
+> are not a promise of reachability: firewall rules, Windows network profiles
+> and Tailscale/tunnel configuration are your responsibility. Set `listen:
+> "127.0.0.1:8787"` in `config.yaml`, `EGO_BRIDGE_LISTEN=127.0.0.1:8787`, or
+> `--listen 127.0.0.1:8787` for a loopback-only listener.
 
 ## Manual start
 
@@ -101,20 +106,27 @@ Build once (Rust 1.89 or newer):
 cargo build --release --locked
 ```
 
-Create a token and start the server:
+Start the server (creates `config.yaml` next to the executable and provisions
+the `config-agent` token on first run):
 
 ```sh
-./target/release/ego-bridge token add my-agent
 ./target/release/ego-bridge serve
+# or simply:
+./target/release/ego-bridge
 ```
 
-On Windows use `target\release\ego-bridge.exe` and a normal, non-elevated
-interactive terminal. The default listen address is **`0.0.0.0:8787`**, which
-binds every IPv4 interface. A token is equivalent to command execution on the
-host, so treat the default as LAN/VPN-reachable unless a firewall says otherwise.
-Pass `--listen 127.0.0.1:8787` to keep it loopback-only, and expose that with a
-tunnel (Tailscale, Cloudflare Tunnel, SSH forwarding) when you need remote
-access without opening a LAN port.
+Additional named clients can still be created with
+`ego-bridge token add my-agent`; the `token` subcommands use the same
+config.yaml/home resolution as the server so they share `tokens.json`.
+
+On Windows use `ego-bridge.exe` (double-click or `ego-bridge.exe serve`) and a
+normal, non-elevated interactive terminal. The default listen address is
+**`0.0.0.0:8787`**, which binds every IPv4 interface. A token is equivalent to
+command execution on the host, so treat the default as LAN/VPN-reachable unless
+a firewall says otherwise. Pass `--listen 127.0.0.1:8787` (or set it in
+`config.yaml`) to keep it loopback-only, and expose that with a tunnel
+(Tailscale, Cloudflare Tunnel, SSH forwarding) when you need remote access
+without opening a LAN port.
 
 Open the Setup page locally; `0.0.0.0` is not a destination address:
 
@@ -209,15 +221,24 @@ ego-bridge token add dashboard --scope readonly
 ego-bridge token add operator --scope admin
 ```
 
-Only SHA-256 digests are stored in `tokens.json`. Revocation takes effect on the
-next request. MCP requires `execute`; Setup settings require `admin`.
+Only SHA-256 digests are stored in `tokens.json`. The `config-agent` token is
+stored in plaintext in `config.yaml` next to the executable; `tokens.json` keeps
+only its digest. Revocation takes effect on the next request. MCP requires
+`execute`; Setup settings require `admin`.
 
 Security defaults and boundaries:
 
 - The default listen address is `0.0.0.0:8787` (all IPv4 interfaces). Pass
-  `--listen 127.0.0.1:8787` or set `settings.json` to keep it loopback-only.
+  `--listen 127.0.0.1:8787`, set `listen` in `config.yaml`, or set
+  `settings.json` to keep it loopback-only.
+- `config.yaml` stores the bearer token in plaintext and grants access
+  according to `token_scope` (default `execute` = command execution as your
+  user). Keep the file private and rotate with `--rotate-token` if it leaks.
 - Binding an address does not configure a firewall: reachability and the
   Windows network profile/Tailscale ACLs are the operator's responsibility.
+- MCP Host allow-list validation is disabled, so any valid hostname or IP
+  authority can connect. Authentication is still required; use a firewall,
+  private network or tunnel to control reachability.
 - Query-string tokens are off unless `--allow-query-token` is set; a query
   token carries the same scope as its normal bearer token and cannot escalate.
 - CORS is off unless exact origins are configured with `--cors-origin`.
@@ -235,35 +256,43 @@ Security defaults and boundaries:
   your user. Treat tokens like SSH keys. The default binds all IPv4 interfaces,
   so only run it on networks you trust and keep a firewall or tailnet ACL in
   front of it.
-- `start-ego-bridge.bat` saves the launcher token with CurrentUser DPAPI and
-  prints it on every start. The encrypted file is only readable by the same
-  Windows user on the same machine; the console output is not protected.
+- `start-ego-bridge.bat` now runs `ego-bridge.exe serve` in the foreground;
+  the exe prints the token, opens the browser and writes the token to
+  `config.yaml`. Anyone who can read `config.yaml` or the console can use the
+  token. `--new-token` / `--rotate` map to `--rotate-token`.
 
 ## Host setup (macOS, LaunchAgent)
 
 ```sh
 ego-bridge token add pod-a
-ego-bridge service install --allowed-host mac.your-tailnet.ts.net
+ego-bridge service install
 ```
 
 The LaunchAgent must run in the logged-in Aqua session because ego-browser
 reaches ego lite over Mach IPC. `service install` uses the same default
-`0.0.0.0:8787`; when you reach this Mac through Tailscale or another tunnel,
-pass `--listen 127.0.0.1:8787` to keep the listener off the LAN. Also pass the
-public hostname with `--allowed-host` so the MCP transport accepts it.
-`service install` is macOS-only.
+`0.0.0.0:8787` (or the resolved value from `config.yaml`); when you reach this
+Mac through Tailscale or another tunnel, pass `--listen 127.0.0.1:8787` to keep
+the listener off the LAN. `service install` passes the resolved settings as
+explicit flags, loads `config.yaml`, resolves `home` the same way as `serve`
+and appends `--open-browser false` (unless you explicitly override it) so
+background restarts never open a browser. `service install` is macOS-only.
 
 ## Operations
 
-By default everything lives in `~/.config/ego-bridge`
-(`%USERPROFILE%\.config\ego-bridge` on Windows), overridable with
+Server data defaults to the directory containing `config.yaml` (normally next
+to `ego-bridge.exe`), not `%USERPROFILE%\.config\ego-bridge`. The `home` key in
+`config.yaml` (relative values resolve against the config file's directory) or
+`EGO_BRIDGE_HOME` overrides it. Client-only state (`client.json` used by
+`connect`/`client`) still defaults to `~/.config/ego-bridge`
+(`%USERPROFILE%\.config\ego-bridge` on Windows), also overridable with
 `EGO_BRIDGE_HOME`:
 
 | File | Purpose |
 |---|---|
-| `tokens.json` | client names, scopes and token digests |
+| `config.yaml` | serve settings, `token_scope`, `home` and the plaintext bearer `token` (next to the executable unless `--config`/`EGO_BRIDGE_CONFIG` is set) |
+| `tokens.json` | client names, scopes and token SHA-256 digests |
 | `audit.jsonl` | one JSON record per execution; rotated by size |
-| `settings.json` | persisted listen address |
+| `settings.json` | legacy persisted listen address, used only when neither CLI nor `config.yaml` sets `listen` |
 | `runs/` | per-run workspaces/mirrors; deleted after each run and on start |
 | `artifacts/` | uploaded and produced artifacts with metadata |
 | `serve.log` | LaunchAgent stdout/stderr |
@@ -274,17 +303,28 @@ Useful commands:
 ```sh
 ego-bridge token list
 ego-bridge token revoke pod-a
-tail -f ~/.config/ego-bridge/audit.jsonl
+tail -f "<home>/audit.jsonl"
 curl -s http://127.0.0.1:8787/healthz
 ```
 
 ### `serve` options
 
+Every `serve` flag except `--rotate-token` (CLI-only) has a matching
+snake_case key in `config.yaml` (for example `--open-browser` maps to
+`open_browser`):
+`listen`, `ego_browser`, `allow_query_token`, `cors_origins`,
+`max_concurrent_runs`, `max_queued_runs`, `default_timeout`, `max_timeout`,
+`max_request_mib`, `max_output_mib`, `max_artifact_mib`,
+`max_artifact_store_mib`, `artifact_ttl`, `max_stream_mib`,
+`event_buffer_kib`, `audit_script_body`, `max_audit_mib`, `home`, `token`,
+`token_scope` and `open_browser`. Precedence is CLI flags / clap environment
+variables > `config.yaml` > built-in defaults. Select another file with
+`--config <path>` or `EGO_BRIDGE_CONFIG`.
+
 | Flag | Default | Notes |
 |---|---|---|
-| `--listen` | `0.0.0.0:8787` | overrides `settings.json`; also `EGO_BRIDGE_LISTEN`. Binds every IPv4 interface by default |
-| `--ego-browser` | PATH, then the per-user ego lite CLI | also `EGO_BROWSER_BIN` |
-| `--allowed-host` | none | repeatable; MCP Host allow-list |
+| `--listen` | `0.0.0.0:8787` | overrides `config.yaml` and `settings.json`; also `EGO_BRIDGE_LISTEN`. Binds every IPv4 interface by default |
+| `--ego-browser` | `config.yaml`, PATH, then the per-user ego lite CLI | also `EGO_BROWSER_BIN` |
 | `--allow-query-token` | `false` | accept `?token=…` when no Authorization header |
 | `--cors-origin` | none | repeatable exact origin; CORS off when empty |
 | `--max-concurrent-runs` | `4` | running scripts |
@@ -300,6 +340,9 @@ curl -s http://127.0.0.1:8787/healthz
 | `--event-buffer-kib` | `4096` | per-run SSE replay buffer |
 | `--audit-script-body` | `false` | write script bodies to audit log |
 | `--max-audit-mib` | `16` | audit rotation size; three rotated files kept |
+| `--rotate-token` | `false` | force a new random token and rewrite `config.yaml` |
+| `--open-browser` | `config.yaml` `open_browser` | open `/setup#token=...` once ready; `EGO_BRIDGE_NO_BROWSER=1` suppresses |
+| `--config` | `config.yaml` next to the exe | also `EGO_BRIDGE_CONFIG`; applies to `serve` and `token` subcommands |
 
 Run `ego-bridge serve --help` for the current list.
 

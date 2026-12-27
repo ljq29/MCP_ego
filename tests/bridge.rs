@@ -147,7 +147,6 @@ async fn start_bridge_with(
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         home: home.clone(),
         ego_browser,
-        allowed_hosts: Vec::new(),
         allow_query_token,
         cors_origins: Vec::new(),
         max_concurrent_runs: 2,
@@ -199,7 +198,6 @@ fn standalone_options(home: PathBuf, ego_browser: PathBuf, listen: SocketAddr) -
         listen,
         home,
         ego_browser,
-        allowed_hosts: Vec::new(),
         allow_query_token: false,
         cors_origins: Vec::new(),
         max_concurrent_runs: 2,
@@ -579,6 +577,23 @@ async fn mcp_endpoint_requires_a_valid_token() -> TestResult {
 }
 
 #[tokio::test]
+async fn mcp_accepts_a_non_loopback_host_header() -> TestResult {
+    let bridge = start_bridge(Duration::from_secs(30)).await?;
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
+    let response = http()
+        .post(bridge.mcp_url.as_str())
+        .header("host", "bridge.example.test:8787")
+        .header("authorization", bearer(&bridge.token))
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .body(init)
+        .send()
+        .await?;
+    assert_eq!(response.status(), 200);
+    Ok(())
+}
+
+#[tokio::test]
 async fn query_tokens_are_opt_in_and_fail_closed() -> TestResult {
     let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
 
@@ -679,12 +694,20 @@ fn default_listen_is_consistent_across_code_launcher_and_docs() -> TestResult {
 
     let bat = std::fs::read_to_string(root.join("start-ego-bridge.bat"))?;
     assert!(
-        bat.contains("set \"LISTEN=0.0.0.0:8787\""),
-        "the launcher must default to all IPv4 interfaces"
+        bat.contains("ego-bridge.exe"),
+        "the launcher must locate ego-bridge.exe"
     );
     assert!(
-        bat.contains("set \"BASE=http://127.0.0.1:8787\""),
-        "the launcher's local fallback URL must stay on loopback"
+        bat.contains("serve %ARGS%"),
+        "the launcher must run the binary's serve subcommand in the foreground"
+    );
+    assert!(
+        bat.contains("--rotate-token"),
+        "the launcher must map --new-token/--rotate to --rotate-token"
+    );
+    assert!(
+        bat.contains("IsInRole") && bat.contains(":elevated"),
+        "the launcher must refuse elevated shells"
     );
     assert!(
         !bat.contains("LISTEN=127.0.0.1:8787"),
@@ -1828,17 +1851,22 @@ await new Promise((resolve) => setTimeout(resolve, 60_000));
 async fn binary_serve_runs_past_ten_seconds_and_stops_active_run() -> TestResult {
     let dir = tempfile::tempdir()?;
     let home = dir.path().join("host");
+    let config_path = dir.path().join("config.yaml");
     let ego_browser = write_fake_ego_browser(dir.path())?;
     let token = TokenStore::new(home.join("tokens.json")).add("serve-proc", Scope::Execute)?;
     let addr = free_addr()?;
     let base = format!("http://{addr}");
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_ego-bridge"))
         .arg("serve")
+        .arg("--config")
+        .arg(&config_path)
         .arg("--listen")
         .arg(addr.to_string())
         .arg("--ego-browser")
         .arg(&ego_browser)
         .env("EGO_BRIDGE_HOME", &home)
+        .env("EGO_BRIDGE_NO_BROWSER", "1")
+        .env("EGO_BRIDGE_ALLOW_ELEVATED", "1")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;

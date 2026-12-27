@@ -3,6 +3,13 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag (defaults to v<version from Cargo.toml>)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -37,23 +44,32 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          name="ego-bridge-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          name="MCP_ego-${GITHUB_REF_NAME}-${{ matrix.target }}"
           bin="ego-bridge"
           if [ "$RUNNER_OS" = "Windows" ]; then bin="ego-bridge.exe"; fi
           mkdir -p "dist/$name"
-          cp "target/${{ matrix.target }}/release/$bin" README.md LICENSE "dist/$name/"
-          if [ "$RUNNER_OS" = "Windows" ]; then cp start-ego-bridge.bat "dist/$name/"; fi
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
-          cd dist
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          cp "target/${{ matrix.target }}/release/$bin" README.md CHANGELOG.md LICENSE "dist/$name/"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp start-ego-bridge.bat "dist/$name/"
+            powershell -NoProfile -Command "Compress-Archive -Path 'dist/$name' -DestinationPath 'dist/$name.zip' -Force"
+            archive="$name.zip"
           else
-            shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+            archive="$name.tar.gz"
           fi
+          cd dist
+          sha256sum "$archive" > "$archive.sha256"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
-          path: dist/*.tar.gz*
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+      # Keep *.sha256 alongside without overwriting other matrix uploads.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}-sha256
+          path: dist/*.sha256
 
   release:
     needs: build
@@ -62,22 +78,37 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          path: dist
-          merge-multiple: true
+          path: artifacts
+      - name: Collect artifacts
+        run: |
+          mkdir -p dist
+          find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.sha256' \) -exec cp {} dist/ \;
+          ls -la dist
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag_name }}
         run: |
-          # Prefer this tag's section; fall back to Unreleased so a release
-          # prepared from the Unreleased block does not fail on extraction.
-          awk -v tag="## $GITHUB_REF_NAME" '$0 == tag {found=1; next} /^## / {found=0} found' CHANGELOG.md > notes.md
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            tag="$GITHUB_REF_NAME"
+            verify=(--verify-tag)
+          else
+            tag="$INPUT_TAG"
+            if [ -z "$tag" ]; then
+              version=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
+              tag="v${version}"
+            fi
+            verify=()
+          fi
+          # Prefer this tag's section; fall back to Unreleased or the whole top entry.
+          awk -v tag="## $tag" '$0 == tag {found=1; next} /^## / {found=0} found' CHANGELOG.md > notes.md
           if [ ! -s notes.md ]; then
             awk '/^## Unreleased/{found=1; next} /^## /{found=0} found' CHANGELOG.md > notes.md
           fi
           if [ ! -s notes.md ]; then
-            echo "Release $GITHUB_REF_NAME" > notes.md
+            echo "Release $tag" > notes.md
           fi
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --title "$GITHUB_REF_NAME" \
-            --notes-file notes.md \
-            --verify-tag
+          gh release create "$tag" dist/* \
+            --target "$GITHUB_SHA" \
+            --title "$tag" \
+            --notes-file notes.md "${verify[@]}"
