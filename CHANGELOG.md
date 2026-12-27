@@ -80,13 +80,6 @@
   networks you trust and keep a firewall, private network, or tunnel in front
   of it. Pass `--listen 127.0.0.1:8787` for a loopback-only listener. Binding
   an address does not change firewall rules.
-- `start-ego-bridge.bat` saves the launcher token with Windows CurrentUser
-  DPAPI (`start-bat-agent.token.dpapi` under the bridge home) and prints it on
-  every start, so the same token survives restarts. After `/healthz` it checks
-  `GET /v1/capabilities`; only 401/403 revokes and recreates the fixed
-  `start-bat-agent` name. Network errors and 5xx never rotate. A name-only
-  token from an older launcher is rotated once and needs updating in existing
-  MCP configurations.
 - The bundled `ego-browser` client explicitly selects `mode: "mirror"`; direct
   MCP clients default to workspace mode and must opt into mirror for absolute
   caller paths.
