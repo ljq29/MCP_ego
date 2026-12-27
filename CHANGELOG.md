@@ -1,8 +1,10 @@
 # Changelog
 
-## v0.3.0
+## v0.3.1
 
 ### Added
+
+- **Standalone Windows exe**: MSVC C runtime is statically linked (`+crt-static`), so `ego-bridge.exe` runs on Windows PCs without Visual C++ Redistributable (`VCRUNTIME140.dll`) installed.
 
 - **`config.yaml` next to the executable**: on first run a fully commented
   template is created (atomically, owner-only on Unix) holding every `serve`

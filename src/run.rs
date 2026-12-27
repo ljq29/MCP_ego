@@ -1358,6 +1358,8 @@ impl RunManager {
 }
 
 impl Inner {
+    // `fetch_update` was renamed `try_update` in newer Rust; keep MSRV 1.89 compatibility.
+    #[allow(deprecated)]
     fn reserve_admission(&self) -> bool {
         if self.shutting_down.load(Ordering::SeqCst) {
             return false;
