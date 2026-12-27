@@ -492,6 +492,7 @@ async fn client(
 ) -> Result<ClientRun, Box<dyn std::error::Error>> {
     let client_home = tempfile::tempdir()?;
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_ego-bridge"))
+        .env("EGO_BRIDGE_NO_WT_TAB", "1")
         .arg("client")
         .args(args)
         .env("EGO_BRIDGE_HOME", client_home.path())
@@ -730,6 +731,7 @@ fn default_listen_is_consistent_across_code_launcher_and_docs() -> TestResult {
     assert!(openapi.contains("\"0.0.0.0:8787\""));
 
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ego-bridge"))
+        .env("EGO_BRIDGE_NO_WT_TAB", "1")
         .args(["serve", "--help"])
         .output()?;
     assert!(output.status.success());
@@ -1857,6 +1859,7 @@ async fn binary_serve_runs_past_ten_seconds_and_stops_active_run() -> TestResult
     let addr = free_addr()?;
     let base = format!("http://{addr}");
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_ego-bridge"))
+        .env("EGO_BRIDGE_NO_WT_TAB", "1")
         .arg("serve")
         .arg("--config")
         .arg(&config_path)
@@ -2088,6 +2091,7 @@ await new Promise((r) => setTimeout(r, 60_000));"#,
     );
     let client_home = tempfile::tempdir()?;
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_ego-bridge"))
+        .env("EGO_BRIDGE_NO_WT_TAB", "1")
         .args(["client", "nodejs", "-e", script.as_str()])
         .env("EGO_BRIDGE_HOME", client_home.path())
         .env("EGO_BRIDGE_URL", &bridge.mcp_url)

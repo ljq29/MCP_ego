@@ -296,6 +296,21 @@ script bodies are not logged unless script-body audit is explicitly enabled.
 
 ## Windows launcher
 
+### Windows Terminal tab hand-off
+
+Adapted from the sibling `MCP_XianYu` project (`src/wt_tab.rs`). Before the
+tokio runtime or CLI parsing starts, host server invocations (no subcommand or
+`serve`, never client/`token`/`service`/`--help`/`--version`/`ego-browser`)
+take a ToolHelp process snapshot and look for `WindowsTerminal.exe` entries
+whose creation `FILETIME` is strictly earlier than this process's creation
+time. When one exists and `WT_SESSION` is unset (and `--inside-wt-tab` is
+absent and `EGO_BRIDGE_NO_WT_TAB` is not truthy), it spawns
+`wt -w last new-tab --title ego-bridge --inheritEnvironment -d <cwd> <exe>
+<args...> --inside-wt-tab`, waits up to 3s for `wt.exe` to hand off, then exits
+0. The `--inheritEnvironment` hand-off preserves environment overrides, and
+`WT_SESSION` plus the hidden global clap flag `--inside-wt-tab` prevent loops.
+
+
 `start-ego-bridge.bat` is a thin foreground wrapper around `ego-bridge serve`:
 
 1. Refuses an elevated terminal (same PowerShell `IsInRole` + `net session`

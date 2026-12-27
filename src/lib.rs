@@ -26,4 +26,5 @@ pub mod setup;
 pub mod tokens;
 #[cfg(windows)]
 pub mod win_job;
+pub mod wt_tab;
 pub mod yaml_config;

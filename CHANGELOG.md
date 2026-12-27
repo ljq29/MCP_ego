@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.4.0
+
+### Added
+
+- **Windows Terminal tab hand-off** (adapted from `MCP_XianYu`): on Windows,
+  starting `ego-bridge` with no subcommand or `serve` when not already inside a
+  Windows Terminal (`WT_SESSION` unset, no `--inside-wt-tab` marker) checks for
+  `WindowsTerminal.exe` processes that started before this process. If one
+  exists, it runs `wt -w last new-tab --title ego-bridge --inheritEnvironment`
+  to open a new tab in the most recently used WT window running the same exe,
+  then exits the original console. Subcommands (`token`, `connect`, `client`,
+  `service`), `--help`/`--version` and `ego-browser` invocations never rehost.
+  Set `EGO_BRIDGE_NO_WT_TAB=1` to disable; `EGO_BRIDGE_WT_PATH` overrides the
+  `wt.exe` path.
+
 ## v0.3.2
 
 ### Changed

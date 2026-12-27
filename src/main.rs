@@ -9,7 +9,7 @@ use ego_bridge::protocol::{ServerArgs, TOOL_VERSION};
 use ego_bridge::server::{self, ServeOptions};
 use ego_bridge::tokens::{self, Scope, TokenStore};
 use ego_bridge::yaml_config::{self, FileConfig};
-use ego_bridge::{client, service};
+use ego_bridge::{client, service, wt_tab};
 
 const MIB: usize = 1024 * 1024;
 
@@ -40,6 +40,9 @@ struct Cli {
     /// Path to config.yaml. Default: config.yaml next to the executable.
     #[arg(long, global = true, env = "EGO_BRIDGE_CONFIG")]
     config: Option<PathBuf>,
+    /// Internal marker set when relaunched inside an existing Windows Terminal tab.
+    #[arg(long = "inside-wt-tab", global = true, hide = true)]
+    _inside_wt_tab: bool,
     #[command(flatten)]
     serve_args: ServeArgs,
     #[command(subcommand)]
@@ -770,6 +773,12 @@ fn invoked_as_ego_browser() -> bool {
 }
 
 fn main() -> ExitCode {
+    if !invoked_as_ego_browser() {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if wt_tab::maybe_rehost_into_wt(&args) {
+            return ExitCode::SUCCESS;
+        }
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

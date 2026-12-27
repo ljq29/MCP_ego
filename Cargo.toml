@@ -1,6 +1,6 @@
 [package]
 name = "ego-bridge"
-version = "0.3.2"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Share one machine's ego lite browser with agents on other machines over MCP (Streamable HTTP), with a drop-in ego-browser client."
@@ -51,6 +51,7 @@ rustix = { version = "1.1.6", features = ["process"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }

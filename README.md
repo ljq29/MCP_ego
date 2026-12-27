@@ -50,6 +50,27 @@ Start it from a **normal, non-elevated** Windows session in any of these ways:
 ego lite rejects elevated processes, so `ego-bridge.exe` and the launcher both
 refuse to start from an elevated (Administrator) shell.
 
+### Windows Terminal tab hand-off
+
+On Windows, host startups (double-clicking `ego-bridge.exe` or running `serve`)
+check once at process entry for a `WindowsTerminal.exe` process that started
+**before** this process:
+
+- Already inside a Windows Terminal tab (`WT_SESSION` set) or relaunched with
+  the internal `--inside-wt-tab` marker: runs directly in that tab.
+- An existing WT window predates this process: runs
+  `wt -w last new-tab --title ego-bridge --inheritEnvironment ...` to open a new
+  tab in the most recently used WT window running the same exe and arguments,
+  then exits the original console.
+- No Windows Terminal existed at process entry: runs in the current console
+  and never moves itself later, even if WT is opened afterwards.
+
+Client/utility subcommands (`token`, `connect`, `client`, `service`),
+`--help`/`--version` and invocations named `ego-browser` never rehost. Set
+`EGO_BRIDGE_NO_WT_TAB=1` to disable the hand-off, or `EGO_BRIDGE_WT_PATH` to
+override the `wt.exe` path. The startup banner (with the MCP token) is printed
+inside the new tab, and by default no browser is opened (`open_browser: false`).
+
 On first run, `ego-bridge.exe` creates `config.yaml` next to the executable from
 a commented template. Everything `serve` needs lives there: the bind address,
 ego-browser path, timeouts, size limits, `home`, `token_scope` and the bearer
